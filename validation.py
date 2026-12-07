@@ -33,14 +33,16 @@ def make_market(n, skill, shared, crash, seed, phi=0.9, a_sd=0.0022):
 
 
 TRUE_LAG = {"GRANGER_321": 1, "DEEPM_23": 0, "ANP_108": 1, "AMORTVAR_197": 0}     # the file-date lag each mock engine really has
+TRUE_RULE = {"GRANGER_321": "combined_252_top", "DEEPM_23": "option_B", "ANP_108": "combined_rank1_equity", "AMORTVAR_197": "best_window_top_equity"}
 
 
 def write_mock(picks, root, idx):
-    """Mock repos in the layouts seen on the live repos. A file for trading day T is dated idx[T-1] (lag 1) or idx[T] (lag 0, written after midnight UTC), per TRUE_LAG.
-    GRANGER   the windows exist ONLY in the 'breakdown' file; the plain daily file holds an aggregate top_buys that differs (trap); other windows/universes hold higher-scoring wrong picks
-    DEEPM     history files latest_signals_<date>_<time>_<sha>.json (as rebuilt from commits); option_A fixed income, option_B equity
-    ANP       anp_<date>_combined.json (top-level latest_ranked, rank 1 has the LOWER score), plus equity-sectors and fi-commodities files that must be ignored
-    AMORT     amortised_rl_<YYYYMMDD>_<HHMMSS>.json, TWO runs per day (the earlier run holds a wrong pick), pick = universes.COMBINED.best_window_data.top_etfs[0]"""
+    """Mock repos in the layouts seen on the live repos. A file for trading day T is dated idx[T-1] (lag 1) or idx[T] (lag 0), per TRUE_LAG. On every third day the Combined ranking of ANP and AMORT
+    has a BOND ETF (TLT) on top and the engine's equity pick second (so 'top overall' and 'top equity' differ; the user's tracker takes the equity pick).
+    GRANGER   windows only in the 'breakdown' file; the plain daily file holds an aggregate top_buys that differs (trap)
+    DEEPM     history files latest_signals_<date>_<time>_<sha>.json (as rebuilt from commits)
+    ANP       anp_<date>_combined.json with latest_scores keyed by ticker (explicit rank) + a latest_ranked trap; equity-sectors and fi-commodities files must be ignored
+    AMORT     amortised_rl_<YYYYMMDD>_<HHMMSS>.json, TWO runs per day (the earlier holds a wrong pick), best_window_data.top_etfs + all_scores_norm"""
     shutil.rmtree(root, ignore_errors=True)
     names = ["GRANGER_321", "DEEPM_23", "ANP_108", "AMORTVAR_197"]
     for e, name in enumerate(names):
@@ -49,6 +51,7 @@ def write_mock(picks, root, idx):
             pick = picks[e].iloc[k]
             d = idx[k - 1] if TRUE_LAG[name] == 1 else idx[k]
             ds = str(d.date()); dn = ds.replace("-", "")
+            fi_first = (k % 3 == 0)
             def put(fn, obj):
                 json.dump(obj, open(os.path.join(root, name, fn), "w"))
             if name == "GRANGER_321":
@@ -59,41 +62,54 @@ def write_mock(picks, root, idx):
             elif name == "DEEPM_23":
                 put("latest_signals_%s_031500_abc%04d.json" % (dn, k), {"generated_at": ds + "T03:15:00", "option_A": {"pick": "TLT", "weights": {"TLT": 1.0}}, "option_B": {"pick": pick, "conviction": 0.5, "weights": {pick: 1.0}}})
             elif name == "ANP_108":
-                put("anp_%s_combined.json" % ds, {"latest_ranked": [{"ticker": pick, "rank": 1, "score": 0.1}, {"ticker": "XLU", "rank": 2, "score": 0.9}]})
-                put("anp_%s_equity-sectors.json" % ds, {"latest_ranked": [{"ticker": "XLE", "rank": 1, "score": 0.5}]})
-                put("anp_%s_fi-commodities.json" % ds, {"latest_ranked": [{"ticker": "TLT", "rank": 1, "score": 0.5}]})
+                others = [t for t in ("XLU", "XLP", "XLF", "XLV") if t != pick][:3]
+                ls = {pick: {"composite_score": 0.5, "mu_pred": 0.01, "sigma_pred": 0.1, "rank": 2 if fi_first else 1}, "TLT": {"composite_score": 0.6, "mu_pred": 0.012, "sigma_pred": 0.05, "rank": 1 if fi_first else 9}}
+                for r_, t in enumerate(others):
+                    ls[t] = {"composite_score": 0.1, "mu_pred": 0.0, "sigma_pred": 0.1, "rank": 3 + r_}
+                put("anp_%s_combined.json" % ds, {"run_date": ds, "universe": "COMBINED", "latest_scores": ls, "latest_ranked": [{"ticker": "XLU", "rank": 1, "composite_score": 0.9}]})
+                put("anp_%s_equity-sectors.json" % ds, {"run_date": ds, "latest_scores": {"XLE": {"rank": 1, "composite_score": 0.5}, "XLU": {"rank": 2}, "XLP": {"rank": 3}, "XLF": {"rank": 4}}})
+                put("anp_%s_fi-commodities.json" % ds, {"run_date": ds, "latest_scores": {"TLT": {"rank": 1}, "LQD": {"rank": 2}, "HYG": {"rank": 3}, "VNQ": {"rank": 4}}})
             else:
-                def amort(top):
-                    return {"run_date": ds, "universes": {"COMBINED": {"best_window_data": {"window": 252, "top_etfs": [{"ticker": top[0], "avi_score_norm": 0.9, "raw_score": 3.0}, {"ticker": top[1], "avi_score_norm": 0.5, "raw_score": 1.0}, {"ticker": "XLF", "avi_score_norm": 0.1, "raw_score": 0.1}]},
-                            "all_windows": [{"window": 63, "top_etfs": [{"ticker": "IWM", "avi_score_norm": 1.0, "raw_score": 9.0}]}]}, "EQUITY_SECTORS": {"best_window_data": {"top_etfs": [{"ticker": "XLE", "avi_score_norm": 1.0, "raw_score": 9.0}]}}}}
-                put("amortised_rl_%s_020000.json" % dn, amort(["XLP", "XLU"]))          # earlier run of the day: wrong
-                put("amortised_rl_%s_033900.json" % dn, amort([pick, "XLU"]))           # latest run of the day: the real pick
+                def amort(p_):
+                    top = [{"ticker": "TLT", "avi_score_norm": 0.99, "raw_score": 4.0}, {"ticker": p_, "avi_score_norm": 0.9, "raw_score": 3.0}, {"ticker": "XLU", "avi_score_norm": 0.5, "raw_score": 1.0}] if fi_first else \
+                          [{"ticker": p_, "avi_score_norm": 0.9, "raw_score": 3.0}, {"ticker": "XLU", "avi_score_norm": 0.5, "raw_score": 1.0}, {"ticker": "XLF", "avi_score_norm": 0.1, "raw_score": 0.1}]
+                    sc = {"TLT": 0.99 if fi_first else 0.05, p_: 0.9, "XLU": 0.5, "XLF": 0.3, "XLP": 0.2}
+                    return {"run_date": ds, "universes": {"COMBINED": {"best_window_data": {"window": 252, "top_etfs": top, "all_scores_norm": sc}, "all_windows": [{"window": 63, "top_etfs": [{"ticker": "IWM", "avi_score_norm": 1.0, "raw_score": 9.0}]}]},
+                                                          "EQUITY_SECTORS": {"best_window_data": {"top_etfs": [{"ticker": "XLE", "avi_score_norm": 1.0, "raw_score": 9.0}]}}}}
+                put("amortised_rl_%s_020000.json" % dn, amort("XLP" if pick != "XLP" else "XLU"))      # earlier run of the day: wrong
+                put("amortised_rl_%s_033900.json" % dn, amort(pick))                                   # latest run of the day: the real pick
     return names
 
 
-def mock_commit_history(picks_e, idx, root):
-    """Test download_file_history with a fake Hugging Face API: one commit per day, latest_signals.json overwritten each time."""
+def mock_commit_history(picks_e, idx, root, actual="latest_signals.json"):
+    """A fake Hugging Face API: one commit per day, `actual` overwritten each time. Used to test download_file_history, including discovery of the file when the configured name is wrong."""
     import types
     from unittest import mock
-    commits, contents = [], {}
     shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
+    commits, contents = [], {}
     for k in range(1, len(idx)):
         cid = "c%039d" % k
         commits.append(types.SimpleNamespace(commit_id=cid, created_at=pd.Timestamp(idx[k]) + pd.Timedelta(hours=3, minutes=39)))
         p = os.path.join(root, "rev_%d.json" % k)
         json.dump({"option_A": {"pick": "TLT"}, "option_B": {"pick": picks_e.iloc[k], "signal_date": str(idx[k].date())}}, open(p, "w")); contents[cid] = p
+    head = contents[commits[-1].commit_id]
     commits = commits[::-1]                                                               # the API returns newest first
     fake_api = mock.MagicMock(); fake_api.return_value.list_repo_commits.return_value = commits
-    def fake_dl(repo_id, filename, repo_type, revision, token=None):
-        return contents[revision]
-    cwd = os.getcwd(); os.makedirs(root, exist_ok=True); os.chdir(root)
+    fake_api.return_value.list_repo_files.return_value = ["README.md", actual, "metadata.json"]
+    def fake_dl(repo_id, filename, repo_type, revision=None, token=None):
+        if filename == "metadata.json":
+            mp = os.path.join(root, "metadata.json"); json.dump({"version": 1}, open(mp, "w")); return mp
+        if filename != actual:
+            raise FileNotFoundError(filename)
+        return head if revision is None else contents[revision]
+    cwd = os.getcwd(); os.chdir(root)
     try:
         with mock.patch("huggingface_hub.HfApi", fake_api), mock.patch("huggingface_hub.hf_hub_download", fake_dl):
-            out = PK.download_file_history("DEEPM_X", "mock/deepm", None, "latest_signals.json")
+            out, diag = PK.download_file_history("DEEPM_X", "mock/deepm", None, "latest_signals.json" if actual == "latest_signals.json" else "wrong_name.json")
         out = os.path.join(root, out)
     finally:
         os.chdir(cwd)
-    return out
+    return out, diag
 
 
 def prices_from(rets):
@@ -106,31 +122,40 @@ def main(seeds=8, n=260):
     names = write_mock(picks, root, rets.index)
     ok = True
     for e, name in enumerate(names):
-        s, d = PK.picks_from_dir(name, os.path.join(root, name))
-        held = PK.to_trading_days(s, rets.index, lag_days=TRUE_LAG[name])
-        cmp = held.iloc[1:]; want = picks[e].iloc[1:]
-        match = float((cmp == want).mean())
-        ok &= match > 0.999
-        print("extraction + lag, %-13s: %d files, picks held on day T match the engine's choice for T on %.1f%% of days | path used: %s" % (name, d["dates_with_pick"], 100 * match, list(d["paths_used"])))
-    hist = mock_commit_history(picks[1], rets.index, "/tmp/mock_hist")
-    sH, dH = PK.picks_from_dir("DEEPM_23", hist)
-    mH = float((PK.to_trading_days(sH, rets.index, lag_days=0).iloc[1:] == picks[1].iloc[1:]).mean())
-    print("DEEPM history rebuilt from %d mock commits: %d dated picks, %.1f%% match the engine's picks" % (dH["json_files_seen"], dH["dates_with_pick"], 100 * mH))
-    ok &= mH > 0.999
-    print("   => extraction, strict windows, run-of-day and lag alignment %s" % ("OK" if ok else "BROKEN"))
-    # automatic lag detection: build the user's "table" from each engine's TRUE monthly returns, then see which lag the combiner picks
+        allr = PK.picks_all_rules(name, os.path.join(root, name))
+        line = []
+        for rn, (s, d) in allr.items():
+            held = PK.to_trading_days(s, rets.index, lag_days=TRUE_LAG[name])
+            match = float((held.iloc[1:] == picks[e].iloc[1:]).mean())
+            line.append("%s %.0f%%" % (rn, 100 * match))
+            if rn == TRUE_RULE[name]:
+                ok &= match > 0.999
+        print("extraction, %-13s true rule '%s': picks match on  %s" % (name, TRUE_RULE[name], " | ".join(line)))
+    for actual in ("latest_signals.json", "results/deepm_signals.json"):
+        hist, hd = mock_commit_history(picks[1], rets.index, "/tmp/mock_hist", actual)
+        sH, dH = PK.picks_from_dir("DEEPM_23", hist)
+        mH = float((PK.to_trading_days(sH, rets.index, lag_days=0).iloc[1:] == picks[1].iloc[1:]).mean())
+        print("DEEPM history (%s %s): %d commits listed, %d had the file, %d dated picks, %.1f%% match%s" % ("configured name correct," if actual == "latest_signals.json" else "configured name WRONG, discovered:", hd.get("discovered_file", actual), hd["commits_listed"], hd["commits_with_file"], dH["dates_with_pick"], 100 * mH, ""))
+        ok &= mH > 0.999
+    print("   => extraction, strict windows, run-of-day and DEEPM history %s" % ("OK" if ok else "BROKEN"))
+    # automatic reading + lag detection: build the user's "table" from each engine's TRUE monthly returns, then see which (rule, lag) the combiner picks
     prices0 = prices_from(rets); r0 = prices0.pct_change().iloc[1:]
     saved = dict(config.TABLE); config.TABLE = {}
     for e, name in enumerate(names):
-        Pt = PK.to_trading_days(picks[e], r0.index, lag_days=0).where(lambda x: x.notna())      # the pick for day T is held on day T
+        Pt = PK.to_trading_days(picks[e], r0.index, lag_days=0)
         net_t = C.run(C.onehot(Pt, list(r0.columns)), r0)[0]
         mon = C.metrics(net_t.loc[Pt.first_valid_index():]).get("monthly", {})
         config.TABLE[name] = {m: v * 100 for m, v in mon.items()}
-    byf = {n: PK.picks_from_dir(n, os.path.join(root, n))[0] for n in names}
+    byf = {n: {rn: s for rn, (s, d) in PK.picks_all_rules(n, os.path.join(root, n)).items() if len(s)} for n in names}
     res = T.analyse(byf, prices0); config.TABLE = saved
-    print("automatic lag detection: " + " | ".join("%s true %d -> chosen %d" % (n, TRUE_LAG[n], res["lag_check"][n]["chosen_lag"]) for n in names))
-    ok &= all(res["lag_check"][n]["chosen_lag"] == TRUE_LAG[n] for n in names)
-    print("   => lag detection %s\n" % ("OK" if all(res["lag_check"][n]["chosen_lag"] == TRUE_LAG[n] for n in names) else "BROKEN"))
+    accept = {"GRANGER_321": {"combined_252_top", "combined_252_top_equity"}, "DEEPM_23": {"option_B"}, "ANP_108": {"combined_rank1_equity"}, "AMORTVAR_197": {"best_window_top_equity", "best_window_scores_equity"}}
+    good = True
+    for n in names:
+        lc = res["lag_check"][n]
+        good &= lc["chosen_lag"] == TRUE_LAG[n] and lc["chosen_rule"] in accept[n]
+        print("table-matching %-13s true lag %d -> chosen lag %d | chosen reading: %s | gaps (pts/month): %s" % (n, TRUE_LAG[n], lc["chosen_lag"], lc["chosen_rule"], {k: (None if g is None else round(g, 2)) for k, g in lc["candidate_gaps"].items() if g is not None and g < 50}))
+    ok &= good
+    print("   => reading + lag detection %s\n" % ("OK" if good else "BROKEN"))
     # 2) combinations
     config.TABLE = {}
     rows = []

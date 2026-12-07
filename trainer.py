@@ -14,8 +14,8 @@ import picks as PK
 warnings.filterwarnings("ignore")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("meta")
-CODE_VERSION = "2026-12-07.4"
-REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS", "SELECT", "HISTORY_FILE", "LAGS_TO_TRY"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics"), "picks": ("picks_from_dir", "to_trading_days", "download", "download_file_history", "schema_lines", "file_date")}
+CODE_VERSION = "2026-12-08.1"
+REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS", "SELECT", "HISTORY_FILE", "LAGS_TO_TRY"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics"), "picks": ("picks_from_dir", "picks_all_rules", "to_trading_days", "download", "download_file_history", "find_signal_file", "schema_lines", "file_date")}
 
 
 def check_versions():
@@ -60,22 +60,35 @@ def analyse(by_file: dict, prices: pd.DataFrame) -> dict:
     nxt = dates[-1] + pd.offsets.BDay(1)
     ext = pd.DatetimeIndex(list(dates) + [nxt])
     rets_x = pd.concat([rets, pd.DataFrame(0.0, index=[nxt], columns=cols)])
-    # timing: is a file dated D used from the next trading day (lag 1) or on day D itself (lag 0, files written after midnight UTC)? Chosen per engine by the closest match to the user's own monthly table.
-    lag_check, lag = {}, {}
+    # Two things are ambiguous and are settled against the user's own monthly table, never against performance:
+    #   (1) which candidate reading of the engine's daily file is "the pick" (config.SELECT lists several where the layout allows more than one), and
+    #   (2) whether a file dated D applies from the next trading day (lag 1) or on day D itself (lag 0, files written after midnight UTC).
+    # Every (rule, lag) is scored by its mean absolute monthly gap to the table (excluding the partial last month); the closest is used and ALL gaps are reported.
+    by_file = {e: (v if isinstance(v, dict) else {"default": v}) for e, v in by_file.items()}
+    lag_check, lag, chosen_series = {}, {}, {}
     last_month = str(dates[-1].to_period("M"))
-    for e, s in by_file.items():
-        gaps = {}
-        for lg in config.LAGS_TO_TRY:
-            Pe = PK.to_trading_days(s, ext, lag_days=lg)
-            Pe = Pe.where(Pe.isin(cols), np.nan)
-            if Pe.notna().any():
-                ne = C.run(C.onehot(Pe, cols), rets_x)[0].loc[Pe.first_valid_index():dates[-1]]
-                mon = C.metrics(ne).get("monthly", {})
-                d_ = [abs(mon[m] * 100 - v) for m, v in config.TABLE.get(e, {}).items() if m in mon and m != last_month]
-                gaps[lg] = float(np.mean(d_)) if d_ else None
-        valid = {k: v for k, v in gaps.items() if v is not None}
-        lag[e] = min(valid, key=valid.get) if valid else config.LAG_DAYS
-        lag_check[e] = {"mean_abs_gap_pts_by_lag": {str(k): v for k, v in gaps.items()}, "chosen_lag": lag[e]}
+    for e, rules in by_file.items():
+        cand = {}
+        for rname, s in rules.items():
+            for lg in config.LAGS_TO_TRY:
+                Pe = PK.to_trading_days(s, ext, lag_days=lg)
+                Pe = Pe.where(Pe.isin(cols), np.nan)
+                gap = None
+                if Pe.notna().any():
+                    ne = C.run(C.onehot(Pe, cols), rets_x)[0].loc[Pe.first_valid_index():dates[-1]]
+                    mon = C.metrics(ne).get("monthly", {})
+                    d_ = [abs(mon[m] * 100 - v) for m, v in config.TABLE.get(e, {}).items() if m in mon and m != last_month]
+                    gap = float(np.mean(d_)) if d_ else None
+                cand[(rname, lg)] = gap
+        valid = {k: v for k, v in cand.items() if v is not None}
+        if valid:
+            best = min(valid, key=valid.get)
+        else:
+            best = (next(iter(rules)), config.LAG_DAYS)
+        lag[e] = best[1]; chosen_series[e] = rules[best[0]]
+        lag_check[e] = {"chosen_rule": best[0], "chosen_lag": best[1], "mean_abs_gap_pts_by_lag": {str(lg): cand.get((best[0], lg)) for lg in config.LAGS_TO_TRY},
+                        "candidate_gaps": {"%s | lag %d" % (k[0], k[1]): v for k, v in cand.items()}}
+    by_file = chosen_series
     P = pd.DataFrame({e: PK.to_trading_days(s, ext, lag_days=lag[e]) for e, s in by_file.items()})
     P = P.where(P.isin(cols), np.nan)
     EW = C.engine_weights(P, cols)
@@ -133,15 +146,40 @@ def run(push: bool = True):
     by_file, diag = {}, {}
     for e, repo in config.REPOS.items():
         try:
-            root = PK.download_file_history(e, repo, config.HF_TOKEN, config.HISTORY_FILE[e]) if e in config.HISTORY_FILE else PK.download(e, repo, config.HF_TOKEN)
-            by_file[e], diag[e] = PK.picks_from_dir(e, root)
+            hdiag = None
+            if e in config.HISTORY_FILE:
+                root, hdiag = PK.download_file_history(e, repo, config.HF_TOKEN, config.HISTORY_FILE[e])
+            else:
+                root = PK.download(e, repo, config.HF_TOKEN)
+            allr = PK.picks_all_rules(e, root)
+            by_file[e] = {rn: s for rn, (s, d) in allr.items() if len(s)}
+            diag[e] = {"all_rules": {rn: {"dates_with_pick": d["dates_with_pick"], "first": d["first"], "last": d["last"], "recent_picks": d["recent_picks"], "top_picks": d["top_picks"],
+                                          "files_without_the_configured_window": d["files_without_the_configured_window"]} for rn, (s, d) in allr.items()},
+                       "base": next(iter(allr.values()))[1]}
+            if hdiag:
+                diag[e]["history"] = hdiag
         except Exception as ex:
             log.error("%s failed: %s", e, ex); diag[e] = {"error": str(ex)}
-        log.info("%s: %s", e, {k: v for k, v in diag[e].items() if k in ("json_files_seen", "dates_with_pick", "excluded_by_name", "skipped_not_the_configured_file_type", "undated_files", "files_without_the_configured_window", "first", "last", "recent_picks", "top_picks", "paths_used", "file_name_patterns", "paths_seen_in_unmatched_files")})
-    by_file = {e: s for e, s in by_file.items() if len(s)}
+        log.info("%s: %s", e, {rn: v["dates_with_pick"] for rn, v in diag[e].get("all_rules", {}).items()} or diag[e])
+    by_file = {e: v for e, v in by_file.items() if v}
     if not by_file:
         raise RuntimeError("No engine produced any pick; see the log above.")
     out = analyse(by_file, prices)
+    ext_diag = {}
+    for e in config.REPOS:
+        d0 = diag.get(e, {})
+        if "error" in d0 or "base" not in d0:
+            ext_diag[e] = d0
+            continue
+        ch = out["lag_check"].get(e, {}).get("chosen_rule")
+        base = dict(d0["base"])
+        if ch in d0["all_rules"]:
+            base.update({k: v for k, v in d0["all_rules"][ch].items() if k in ("dates_with_pick", "first", "last", "recent_picks", "top_picks")})
+        base["chosen_rule"] = ch; base["all_rules"] = d0["all_rules"]
+        if "history" in d0:
+            base["history"] = d0["history"]
+        ext_diag[e] = base
+    diag = ext_diag
     ok = [e for e in config.REPOS if e in by_file]
     dq = {"engines_expected": len(config.REPOS), "engines_with_picks": len(ok), "engines_missing": [e for e in config.REPOS if e not in by_file]}
     mism = []

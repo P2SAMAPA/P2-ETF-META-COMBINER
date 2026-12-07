@@ -175,10 +175,14 @@ def render_engines(data):
         lrows = []
         for e, d in lc.items():
             g = d.get("mean_abs_gap_pts_by_lag", {})
-            lrows.append({"Engine": ENGINE_LABEL.get(e, e), "Gap to your table if a file dated D applies from D+1 (pts/month)": g.get("1"), "Gap if it applies on day D itself (pts/month)": g.get("0"), "Chosen": "applies on day D" if d.get("chosen_lag") == 0 else "applies from D+1"})
-        st.markdown("###### Timing: which interpretation of the file dates reproduces your own monthly table best")
-        st.dataframe(pd.DataFrame(lrows).style.format({"Gap to your table if a file dated D applies from D+1 (pts/month)": "{:.2f}", "Gap if it applies on day D itself (pts/month)": "{:.2f}"}, na_rep="n/a"), use_container_width=True, hide_index=True)
-        st.caption("Files written after midnight UTC (before the US open) belong to that same calendar day's close-to-close return. A pick published after yesterday's close cannot capture yesterday-close to today-close; the part of the return that happens overnight is not tradeable at that pick.")
+            lrows.append({"Engine": ENGINE_LABEL.get(e, e), "Reading used": d.get("chosen_rule"), "File date applies": "on day D itself" if d.get("chosen_lag") == 0 else "from D+1", "Gap to your table (pts/month)": g.get(str(d.get("chosen_lag")))})
+        st.markdown("###### How each engine's pick was read: the reading and timing that best reproduce your own monthly table")
+        st.dataframe(pd.DataFrame(lrows).style.format({"Gap to your table (pts/month)": "{:.2f}"}, na_rep="n/a"), use_container_width=True, hide_index=True)
+        with st.expander("All candidate readings and their gap to your table (pts/month)"):
+            cr = [{"Engine": ENGINE_LABEL.get(e, e), "Reading | lag": k, "Gap (pts/month)": v} for e, d in lc.items() for k, v in (d.get("candidate_gaps") or {}).items()]
+            if cr:
+                st.dataframe(pd.DataFrame(cr).style.format({"Gap (pts/month)": "{:.2f}"}, na_rep="no overlap"), use_container_width=True, hide_index=True)
+        st.caption("Chosen only by how closely the rebuilt monthly returns match your table, never by performance. A file written after midnight UTC belongs to that calendar day's close-to-close return; a pick published after yesterday's close cannot capture yesterday-close to today-close, so the overnight part of such returns is not tradeable at that pick.")
     rec = data.get("reconstruction_vs_table", {})
     rows = []
     for e, months in rec.items():
@@ -194,7 +198,7 @@ def render_engines(data):
     erows = []
     for e, d in ex.items():
         erows.append({"Engine": ENGINE_LABEL.get(e, e), "JSON files seen": d.get("json_files_seen"), "Dates with a pick": d.get("dates_with_pick"), "Files without the configured window": d.get("files_without_the_configured_window"),
-                      "Excluded by name": d.get("excluded_by_name"), "First": d.get("first"), "Last": d.get("last"), "Rule": json.dumps(d.get("select_rule")), "Path read": ", ".join((d.get("paths_used") or {}).keys()),
+                      "Excluded by name": d.get("excluded_by_name"), "First": d.get("first"), "Last": d.get("last"), "Reading": d.get("chosen_rule"), "Rule": json.dumps(d.get("select_rule")), "Path read": ", ".join((d.get("paths_used") or {}).keys()),
                       "Most frequent picks": ", ".join(k + " " + str(v) for k, v in (d.get("top_picks") or {}).items()), "Error": d.get("error")})
     if erows:
         st.markdown("###### What was read from each engine's repo (strict window rule, no fallback)")
@@ -205,6 +209,12 @@ def render_engines(data):
         if dates:
             st.dataframe(pd.DataFrame({n: [v.get(dt) for dt in dates] for n, v in rp.items()}, index=dates), use_container_width=True)
         for e, d in ex.items():
+            if d.get("history"):
+                with st.expander(ENGINE_LABEL.get(e, e) + ": history rebuilt from the repo's commits"):
+                    st.write(d["history"])
+            if d.get("all_rules"):
+                with st.expander(ENGINE_LABEL.get(e, e) + ": every candidate reading (dates found, last picks)"):
+                    st.write(d["all_rules"])
             if d.get("paths_seen_in_unmatched_files"):
                 with st.expander(ENGINE_LABEL.get(e, e) + ": paths found in files that did NOT contain the configured window"):
                     st.write(d["paths_seen_in_unmatched_files"])

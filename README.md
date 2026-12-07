@@ -7,18 +7,18 @@ close to close; 10 bps per full switch). Then, using only information through T-
 `CONSENSUS` (100% in the ETF most engines pick), `PERFTILT` (weights by trailing Sharpe), and `EQUAL+OVERLAY` / `INVVOL+OVERLAY` (a 20% volatility target and a drawdown brake on the combined portfolio).
 It also reports SPY and the equal-weight equity universe, the engines' agreement and correlation, a reconstruction check of each engine against your monthly table, and tomorrow's weights under every strategy.
 
-## Which pick is read (strict, no fallback) - `config.SELECT`
-| engine | where the pick comes from |
-|---|---|
-| #321 DYNAMIC-GRANGER-LASSO | `universes.COMBINED.windows.252.top_buys` in the daily **`breakdown`** files (the per-window data exist only there; the plain daily file holds only the aggregate top buys). Top buy = highest z-score. |
-| #108 ANP-META-LEARNING | the **Combined** file/window (file name or path contains "combined"): rank-1 ETF of `latest_ranked` (else highest score) |
-| #197 AMORTISED-VARIATIONAL-RL | `universes.COMBINED.best_window_data.top_etfs` (Combined universe, the engine's best window), highest `avi_score_norm`; the latest run of each day |
-| #23 DEEPM-ENGINE | `option_B` of `latest_signals.json`. The repo overwrites this one file daily, so the daily history is **rebuilt from the repo's commit history** (`download_file_history`). |
-A file that lacks the configured window is skipped and counted, never replaced by another window's pick. The run reports per engine: the rule, the path read, the files that did not match (with the paths found in them), the layout of the first file,
-and the **last six picks with dates** (compare with each engine's own dashboard). A `data_quality` block flags the result as NOT faithful when an engine has no picks or when its rebuilt monthly returns differ from your table by more than 3 points (median).
-
-**Timing.** Whether a file dated D applies from the next trading day (lag 1) or on day D itself (lag 0; e.g. AMORT files are written around 03:30 UTC) is chosen **per engine** as the interpretation that best reproduces your own monthly table, and reported
-(Engines tab). Note: a pick published after yesterday's close cannot capture yesterday-close to today-close; if lag 0 is chosen, the overnight part of those returns is not tradeable at the pick.
+## Which pick is read - candidate readings tested against YOUR table (`config.SELECT`)
+Where a layout allows more than one meaning of "the engine's pick", every plausible reading is a candidate, and each is tested with both file-date lags (a file dated D applies from D+1, or on day D itself) against your own monthly table.
+The reading and lag whose rebuilt monthly returns are closest to the table (mean absolute gap, excluding the partial last month) are used; **all gaps are reported, and the choice is never made on performance.** No reading falls back to another window.
+| engine | layout (seen in the live files) | candidate readings |
+|---|---|---|
+| #321 DYNAMIC-GRANGER-LASSO | per-window data only in the daily `breakdown` files: `universes.COMBINED.windows.252.top_buys` (list, highest z-score first) | top buy; top equity buy |
+| #108 ANP-META-LEARNING | `anp_<date>_combined.json`: `latest_scores` = {ticker: {composite_score, mu_pred, sigma_pred, **rank**}}, plus a `latest_ranked` list | rank-1 overall; best-ranked **equity** ETF; first of `latest_ranked` |
+| #197 AMORTISED-VARIATIONAL-RL | `universes.COMBINED.best_window_data`: `top_etfs` (3 entries, may be bond ETFs) and `all_scores_norm` {ticker: score}; several runs per day (the latest of the day is used) | top of `top_etfs`; top **equity** of `top_etfs`; highest-scoring equity in `all_scores_norm` |
+| #23 DEEPM-ENGINE | the repo overwrites one daily signals file (`option_B.pick`), so the daily history is **rebuilt from the repo's commit history**; if the configured file name is not found, the file holding an `option_*` block with a `pick` is discovered | `option_B` |
+The run reports per engine: every candidate's dates found and last picks, the chosen reading and lag, the path read, files that did not match (with the paths found in them), the layout of the first file, the history rebuild (commits listed / with the file / first error),
+and the **last six picks with dates** (compare with each engine's own dashboard). A `data_quality` block flags the result as NOT faithful when an engine has no picks or when its rebuilt monthly returns differ from your table by more than 3 points (median); the dashboard then shows a red banner on every results tab.
+Note: a pick published after yesterday's close cannot capture yesterday-close to today-close; if lag 0 is chosen, the overnight part of those returns is not tradeable at the pick.
 
 ## Storage, schedule, dashboard
 * **Results** are uploaded to the Hugging Face dataset `P2SAMAPA/p2-etf-meta-combiner-results` as `meta_results_YYYY-MM-DD.json` (needs the `HF_TOKEN` secret; the repo is created if missing). A failed upload only logs a warning; the file is also kept as a workflow artifact.
@@ -32,6 +32,8 @@ no look-ahead (rewriting the future leaves every earlier weight unchanged, for e
 and a stale file is reported by name. Synthetic comparisons are in `validation_results.json`.
 
 ## Lessons from the first live runs
+Run 3: Granger reproduced the user's table to about 0.5 points a month (252-day Combined window, file date applies from D+1). ANP and AMORT did not (gaps 4.8 and 6.3 points): their top-of-list picks include bond ETFs (VCIT on 38 of 189 AMORT days) while the user's tracker takes an equity ETF, hence the candidate readings above. DEEPM returned nothing (history rebuild found no file), hence the discovery step and its diagnostics.
+
 Run 1 read only two engines, took Granger picks from the wrong files (a same-date breakdown file overwrote the daily pick) and ANP picks from an unlabeled fallback; DEEPM and AMORT were not found at all (file names without dashed dates). Run 2 (strict windows) found Granger's picks missing because the breakdown files had been excluded, and showed that DEEPM keeps only a latest file; both are handled above.
 
 ## NOT tested here

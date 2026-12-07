@@ -11,7 +11,7 @@ import config
 
 log = logging.getLogger("picks")
 PICK_KEYS = {"pick", "top_pick", "top_etf", "ticker", "selected", "selection", "best_etf", "recommended", "recommendation", "etf", "symbol", "top1", "top_1", "asset", "winner"}
-SCORE_KEYS = ("conviction", "score", "z_score", "avi_score_norm", "avi_score", "raw_score", "probability", "confidence", "prob", "expected_return", "mu", "q_value", "advantage", "weight")
+SCORE_KEYS = ("conviction", "score", "composite_score", "mu_pred", "z_score", "avi_score_norm", "avi_score", "raw_score", "probability", "confidence", "prob", "expected_return", "mu", "q_value", "advantage", "weight")
 WEIGHT_KEYS = {"weights", "allocation", "allocations", "positions", "portfolio"}
 TICKER_RE = re.compile(r"^[A-Z]{2,5}$")
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -26,6 +26,14 @@ def _walk(node, path, rows):
             if str(k).lower() in PICK_KEYS and isinstance(v, str) and TICKER_RE.match(v):
                 score = next((sc[s] for s in SCORE_KEYS if s in sc), None)
                 rows.append((path, str(k), v, score, rank))
+        keys = list(node.keys())
+        if len(keys) >= 4 and all(isinstance(k, str) and TICKER_RE.match(k) for k in keys) and all(isinstance(v, (int, float, dict)) and not isinstance(v, bool) for v in node.values()):
+            for k, v in node.items():                                    # a dict keyed by ticker: one row per ticker with its score (and rank if it has one)
+                if isinstance(v, dict):
+                    vs = {kk: vv for kk, vv in v.items() if isinstance(vv, (int, float)) and not isinstance(vv, bool)}
+                    rows.append((path, "keyed_by_ticker", k, next((vs[s] for s in SCORE_KEYS if s in vs), None), next((vs[r] for r in ("rank", "position") if r in vs), None)))
+                else:
+                    rows.append((path, "keyed_by_ticker", k, float(v), None))
         if str(path.split(".")[-1]).lower() in WEIGHT_KEYS and node and all(isinstance(v, (int, float)) for v in node.values()):
             top = max(node, key=lambda t: node[t]); rows.append((path, "weights_argmax", top, node[top], None))
         for k, v in node.items():
@@ -43,14 +51,16 @@ def _best(rows):
     return max(rows, key=lambda r: (r[3] if isinstance(r[3], (int, float)) else -1e9))
 
 
-def choose_pick(rows, engine, fname=""):
-    """STRICT: rows -> (pick, path) from exactly the window configured in config.SELECT[engine], or None. There is no fallback to any other window."""
-    sel = config.SELECT.get(engine, {})
+def choose_pick(rows, rule, fname=""):
+    """STRICT: rows -> (pick, path) for one candidate rule, or None. Never falls back to another window."""
     cand = [r for r in rows if r[1] != "weights_argmax"] or list(rows)
-    if "path" in sel:
-        cand = [r for r in cand if re.search(sel["path"], r[0])]
-    if "window" in sel:
-        cand = [r for r in cand if re.search(sel["window"], fname) or re.search(sel["window"], r[0])]
+    if "path" in rule:
+        cand = [r for r in cand if re.search(rule["path"], r[0])]
+    if "window" in rule:
+        cand = [r for r in cand if re.search(rule["window"], fname) or re.search(rule["window"], r[0])]
+    if rule.get("equity_only"):
+        eq = set(config.UNIVERSES["EQUITY_SECTORS"])
+        cand = [r for r in cand if r[2] in eq]
     if not cand:
         return None
     b = _best(cand)
@@ -88,10 +98,11 @@ def schema_lines(node, path="", depth=0, out=None, limit=200):
     return out
 
 
-def picks_from_dir(engine, root):
+def picks_from_dir(engine, root, rule=None):
     """-> (Series indexed by file date of the engine's equity pick, diagnostics dict)."""
+    rule = rule if rule is not None else config.SELECT[engine][0]
     exclude = re.compile(config.EXCLUDE_NAME_RE, re.I)
-    name_inc = config.SELECT.get(engine, {}).get("name")                       # some engines keep the data we need ONLY in a specific file type
+    name_inc = rule.get("file")                       # some engines keep the data we need ONLY in a specific file type
     not_included = 0
     by_date, paths_used, none, bad, undated, excluded, unmatched = {}, {}, 0, [], 0, 0, {}
     all_paths = sorted(glob.glob(os.path.join(root, "**", "*.json"), recursive=True))
@@ -117,7 +128,7 @@ def picks_from_dir(engine, root):
         last_schema = (nm, schema_lines(data))
         rows = []
         _walk(data, "", rows)
-        ch = choose_pick(rows, engine, nm)
+        ch = choose_pick(rows, rule, nm)
         if ch is None:
             none += 1
             for r in rows:
@@ -132,11 +143,16 @@ def picks_from_dir(engine, root):
     s = pd.Series({d: v[1] for d, v in by_date.items()}).sort_index() if by_date else pd.Series(dtype=object)
     for v in by_date.values():
         paths_used[v[2]] = paths_used.get(v[2], 0) + 1
-    return s, {"json_files_seen": len(all_paths), "excluded_by_name": excluded, "skipped_not_the_configured_file_type": not_included, "undated_files": undated, "files_without_the_configured_window": none, "paths_seen_in_unmatched_files": unmatched, "select_rule": config.SELECT.get(engine), "unreadable": bad[:5],
+    return s, {"json_files_seen": len(all_paths), "excluded_by_name": excluded, "skipped_not_the_configured_file_type": not_included, "undated_files": undated, "files_without_the_configured_window": none, "paths_seen_in_unmatched_files": unmatched, "select_rule": rule, "unreadable": bad[:5],
                "file_name_patterns": dict(sorted(patterns.items(), key=lambda kv: -kv[1])[:8]), "dates_with_pick": len(s), "paths_used": paths_used,
                "recent_picks": {str(k.date()): v for k, v in list(s.tail(6).items())}, "first": str(s.index.min().date()) if len(s) else None, "last": str(s.index.max().date()) if len(s) else None,
                "top_picks": {str(k): int(v) for k, v in s.value_counts().head(6).items()} if len(s) else {},
                "schema_first": first_schema, "schema_last": last_schema}
+
+
+def picks_all_rules(engine, root):
+    """Every candidate rule of an engine -> {rule name: (Series, diagnostics)}."""
+    return {r["name"]: picks_from_dir(engine, root, r) for r in config.SELECT[engine]}
 
 
 def to_trading_days(by_file: pd.Series, dates: pd.DatetimeIndex, lag_days: int = None, max_age: int = None) -> pd.Series:
@@ -154,24 +170,58 @@ def to_trading_days(by_file: pd.Series, dates: pd.DatetimeIndex, lag_days: int =
     return out
 
 
-def download_file_history(engine, repo, token=None, filename="latest_signals.json", max_commits=800):
-    """For repos that overwrite one 'latest' file daily: fetch that file as it was at every commit, written as <stem>_<commit date UTC>_<sha>.json so each is a dated daily file."""
+def find_signal_file(repo, token=None):
+    """The JSON file of a repo that holds the daily pick (a dict with an option_* block that has a 'pick'): returns (repo path, candidates, all json names)."""
     from huggingface_hub import HfApi, hf_hub_download
     api = HfApi()
-    commits = api.list_repo_commits(repo, repo_type="dataset", token=token or None)
-    out = os.path.join("snap", engine + "_history"); os.makedirs(out, exist_ok=True)
-    stem = os.path.splitext(filename)[0]; n = 0
-    for c in list(commits)[:max_commits]:
+    names = [f for f in api.list_repo_files(repo, repo_type="dataset", token=token or None) if f.lower().endswith(".json")]
+    cands = []
+    for f in names[:120]:
         try:
-            src = hf_hub_download(repo_id=repo, filename=filename, repo_type="dataset", revision=c.commit_id, token=token or None)
+            d = json.load(open(hf_hub_download(repo_id=repo, filename=f, repo_type="dataset", token=token or None)))
         except Exception:
-            continue                                                         # the file did not exist at that commit
-        stamp = c.created_at.strftime("%Y%m%d_%H%M%S")
-        with open(src, "rb") as fi, open(os.path.join(out, "%s_%s_%s.json" % (stem, stamp, c.commit_id[:7])), "wb") as fo:
-            fo.write(fi.read())
-        n += 1
-    log.info("%s: rebuilt history from %d commits that contained %s", engine, n, filename)
-    return out
+            continue
+        if isinstance(d, dict) and any(str(k).lower().startswith("option") and isinstance(v, dict) and "pick" in v for k, v in d.items()):
+            cands.append(f)
+    cands.sort(key=lambda f: (0 if re.search(r"latest|signal", f, re.I) else 1, len(f)))
+    return (cands[0] if cands else None), cands, names
+
+
+def download_file_history(engine, repo, token=None, filename=None, max_commits=800):
+    """For repos that overwrite one 'latest' file daily: fetch that file as it was at every commit, written as <stem>_<commit date UTC>_<sha>.json so each is a dated daily file.
+    If `filename` is not found at any commit, the file that holds the daily pick is discovered first. Returns (directory, diagnostics)."""
+    from huggingface_hub import HfApi, hf_hub_download
+    api = HfApi()
+    diag = {"configured_file": filename, "commits_listed": 0, "commits_with_file": 0, "first_error": None, "candidates": []}
+    commits = list(api.list_repo_commits(repo, repo_type="dataset", token=token or None))
+    diag["commits_listed"] = len(commits)
+    out = os.path.join("snap", engine + "_history"); os.makedirs(out, exist_ok=True)
+
+    def fetch(fname):
+        n = 0
+        stem = os.path.splitext(os.path.basename(fname))[0]
+        for c in commits[:max_commits]:
+            try:
+                src = hf_hub_download(repo_id=repo, filename=fname, repo_type="dataset", revision=c.commit_id, token=token or None)
+            except Exception as ex:
+                if diag["first_error"] is None:
+                    diag["first_error"] = "%s: %s" % (type(ex).__name__, str(ex)[:160])
+                continue
+            stamp = c.created_at.strftime("%Y%m%d_%H%M%S")
+            with open(src, "rb") as fi, open(os.path.join(out, "%s_%s_%s.json" % (stem, stamp, c.commit_id[:7])), "wb") as fo:
+                fo.write(fi.read())
+            n += 1
+        return n
+    n = fetch(filename) if filename else 0
+    if n == 0:
+        found, cands, names = find_signal_file(repo, token)
+        diag["candidates"], diag["json_files_in_repo"] = cands[:10], names[:30]
+        if found:
+            diag["discovered_file"] = found
+            n = fetch(found)
+    diag["commits_with_file"] = n
+    log.info("%s: rebuilt history from %d commits (%s)", engine, n, diag)
+    return out, diag
 
 
 def download(engine, repo, token=None):
@@ -179,4 +229,4 @@ def download(engine, repo, token=None):
     return snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=["*.json"], token=token or None, local_dir=os.path.join("snap", engine))
 
 
-CODE_VERSION = "2026-12-07.4"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-08.1"      # a LITERAL in every module: a file from another release is named by trainer.py

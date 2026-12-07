@@ -15,16 +15,29 @@ REPOS = {
     "AMORTVAR_197": "P2SAMAPA/p2-etf-amortised-variational-rl-results",
     "GRANGER_321": "P2SAMAPA/p2-dynamic-granger-lasso-results",
 }
-# EXACT window of each engine's daily file whose top ETF is the engine's pick (no fallback to any other window; a file without that window is skipped and counted).
-#   "path"   regex over the JSON path of a pick row (a row = a dict with a ticker-like field)        -> must match
-#   "window" regex that must match the FILE NAME or the JSON PATH (case-insensitive)                  -> must match
-# The pick is the rank-1 row of the matching rows if they carry a rank, else the row with the highest score (z-score, probability, ...).
+# CANDIDATE readings of each engine's daily file. Several are listed where the layout allows more than one plausible meaning of "the engine's pick"; the run tests every candidate (and both
+# file-date lags) against the user's own monthly table and uses the one that reproduces it best (all gaps are reported). No candidate ever falls back to another window.
+#   file         regex: only files whose NAME matches are read            window  regex that must match the file NAME or the JSON path (case-insensitive)
+#   path         regex over the JSON path of the rows                     equity_only  keep only ETFs of the equity universe
+# a "row" is a dict with a ticker-like field, or an entry of a dict keyed by ticker (e.g. all_scores_norm, latest_scores). Best row = lowest rank if ranks exist, else highest score, else first.
 SELECT = {
-    # the per-window top buys live ONLY in the daily "breakdown" files (the plain daily file has just the aggregate top_buys), so those are the files read
-    "GRANGER_321": {"name": r"breakdown", "path": r"^universes\.COMBINED\.windows\.252\.top_buys\[\d+\]$"},   # Combined universe, 252-day window
-    "ANP_108": {"window": r"(?i)combined"},                                                   # Combined window (not the equity window)
-    "AMORTVAR_197": {"path": r"^universes\.COMBINED\.best_window_data\.top_etfs\[\d+\]$"},   # Combined universe, the engine's best window (the path read in the live files)
-    "DEEPM_23": {"path": r"(^|\.)option_B$"},                                                 # equity option
+    "GRANGER_321": [
+        {"name": "combined_252_top", "file": r"breakdown", "path": r"^universes\.COMBINED\.windows\.252\.top_buys\[\d+\]$"},
+        {"name": "combined_252_top_equity", "file": r"breakdown", "path": r"^universes\.COMBINED\.windows\.252\.top_buys\[\d+\]$", "equity_only": True},
+    ],
+    "ANP_108": [
+        {"name": "combined_rank1", "window": r"(?i)combined", "path": r"^latest_scores$"},
+        {"name": "combined_rank1_equity", "window": r"(?i)combined", "path": r"^latest_scores$", "equity_only": True},
+        {"name": "combined_latest_ranked_first", "window": r"(?i)combined", "path": r"^latest_ranked\[\d+\]$"},
+    ],
+    "AMORTVAR_197": [
+        {"name": "best_window_top_etfs", "path": r"^universes\.COMBINED\.best_window_data\.top_etfs\[\d+\]$"},
+        {"name": "best_window_top_equity", "path": r"^universes\.COMBINED\.best_window_data\.top_etfs\[\d+\]$", "equity_only": True},
+        {"name": "best_window_scores_equity", "path": r"^universes\.COMBINED\.best_window_data\.all_scores_norm$", "equity_only": True},
+    ],
+    "DEEPM_23": [
+        {"name": "option_B", "path": r"(^|\.)option_B$"},
+    ],
 }
 # engines whose repo keeps only the LATEST file (overwritten daily): rebuild the daily history from the repo's commit history
 HISTORY_FILE = {"DEEPM_23": "latest_signals.json"}
@@ -52,4 +65,4 @@ TABLE = {
     "AMORTVAR_197": {"2026-06": 10.33, "2026-07": 21.24, "2026-08": 1.83, "2026-09": 9.47, "2026-10": -12.88, "2026-11": -4.58, "2026-12": 0.31},
     "GRANGER_321": {"2026-08": 12.36, "2026-09": 3.57, "2026-10": 4.73, "2026-11": -3.02, "2026-12": 2.64},
 }
-CODE_VERSION = "2026-12-07.4"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-08.1"      # a LITERAL in every module: a file from another release is named by trainer.py
