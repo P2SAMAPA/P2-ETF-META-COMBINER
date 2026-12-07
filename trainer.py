@@ -14,13 +14,21 @@ import picks as PK
 warnings.filterwarnings("ignore")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("meta")
-CODE_VERSION = "2026-12-06.1"
+CODE_VERSION = "2026-12-07.1"
+REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics"), "picks": ("picks_from_dir", "to_trading_days", "download")}
 
 
 def check_versions():
-    bad = [m.__name__ for m in (config, C) if getattr(m, "CODE_VERSION", None) != CODE_VERSION]
-    if bad:
-        raise RuntimeError("Files from different releases: %s are not version %s. Replace ALL files with the latest zip." % (", ".join(bad), CODE_VERSION))
+    mods = {"config": config, "combine": C, "picks": PK}
+    problems = []
+    for name, m in mods.items():
+        if getattr(m, "CODE_VERSION", None) != CODE_VERSION:
+            problems.append("%s.py is version %s, expected %s" % (name, getattr(m, "CODE_VERSION", "unknown (very old)"), CODE_VERSION))
+        for sym in REQUIRED.get(name, ()):
+            if not hasattr(m, sym):
+                problems.append("%s.py is missing %s (an older copy)" % (name, sym))
+    if problems:
+        raise RuntimeError("Files from different releases - replace ALL files with the latest zip. " + "; ".join(problems))
 
 
 def _f(x):
@@ -100,7 +108,7 @@ def analyse(by_file: dict, prices: pd.DataFrame) -> dict:
     return res
 
 
-def run():
+def run(push: bool = True):
     check_versions()
     from data_manager import load_master_data
     prices, _ = load_master_data()
@@ -118,6 +126,12 @@ def run():
         raise RuntimeError("No engine produced any pick; see the log above.")
     out = analyse(by_file, prices)
     out.update({"run_date": datetime.now().strftime("%Y-%m-%d"), "algorithm": "META-COMBINER", "extraction": diag, "settings": {k: getattr(config, k) for k in ("COST_BPS", "LAG_DAYS", "VOL_WINDOW", "PERF_WINDOW", "TARGET_VOL", "DD_BRAKE", "DD_RESET", "DD_SCALE")}})
+    vp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "validation_results.json")
+    if os.path.exists(vp):
+        try:
+            out["validation"] = json.load(open(vp))
+        except Exception:
+            pass
     fn = "meta_results_%s.json" % out["run_date"]
     json.dump(_clean(out), open(fn, "w"), separators=(",", ":"))
     for pn in ("all_four_active", "full"):
@@ -127,6 +141,12 @@ def run():
                 if m:
                     log.info("  %-40s total %+7.1f%% | vol %5.1f%% | Sharpe %s | maxDD %6.1f%% | worst month %6.1f%%", k, m["total_return"] * 100, m["ann_vol"] * 100, "%.2f" % m["sharpe"] if m["sharpe"] is not None else "n/a", m["max_drawdown"] * 100, m["worst_month"] * 100)
     log.info("saved %s", fn)
+    if push:
+        try:
+            from push_results import upload_results
+            upload_results(fn, hf_token=config.HF_TOKEN)
+        except Exception as ex:
+            log.warning("Could not upload results to Hugging Face: %s", ex)
     return out
 
 

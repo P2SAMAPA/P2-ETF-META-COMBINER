@@ -8,6 +8,7 @@ import os
 
 HF_TOKEN = os.environ.get("HF_TOKEN")
 DATA_REPO = "P2SAMAPA/fi-etf-macro-signal-master-data"
+RESULTS_REPO = "P2SAMAPA/p2-etf-meta-combiner-results"
 REPOS = {
     "DEEPM_23": "P2SAMAPA/p2-etf-deepm-data",
     "ANP_108": "P2SAMAPA/p2-etf-anp-results",
@@ -42,4 +43,4 @@ TABLE = {
     "AMORTVAR_197": {"2026-06": 10.33, "2026-07": 21.24, "2026-08": 1.83, "2026-09": 9.47, "2026-10": -12.88, "2026-11": -4.58, "2026-12": 0.31},
     "GRANGER_321": {"2026-08": 12.36, "2026-09": 3.57, "2026-10": 4.73, "2026-11": -3.02, "2026-12": 2.64},
 }
-CODE_VERSION = "2026-12-06.1"
+CODE_VERSION = "2026-12-07.1"      # a LITERAL in every module: a file from another release is named by trainer.py

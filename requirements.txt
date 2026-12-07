@@ -1,0 +1,7 @@
+numpy>=1.24.0
+pandas>=2.0.0
+pyarrow>=14.0.0
+requests>=2.31.0
+huggingface-hub>=0.20.0
+plotly>=5.17.0
+streamlit>=1.28.0
