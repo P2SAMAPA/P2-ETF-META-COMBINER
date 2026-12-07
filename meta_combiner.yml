@@ -1,0 +1,36 @@
+name: META-COMBINER Daily Run
+
+on:
+  schedule:
+    - cron: '0 1 * * 2-6'      # 01:00 UTC Tue-Sat: after the engines' evening runs, so each engine's latest file is the one just published
+  workflow_dispatch:
+
+jobs:
+  run-meta-combiner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        cache: 'pip'
+
+    - name: Install dependencies
+      run: pip install -r requirements.txt
+
+    - name: Run META-COMBINER (rebuild engine streams, run the combinations, upload results to Hugging Face)
+      env:
+        HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      run: python trainer.py
+
+    - name: Upload results
+      uses: actions/upload-artifact@v4
+      with:
+        name: meta-combiner-results
+        path: meta_results_*.json
+        retention-days: 30
