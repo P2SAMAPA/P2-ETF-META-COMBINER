@@ -1,0 +1,258 @@
+[
+ {
+  "world": "null (no skill)",
+  "strategy": "avg single engine",
+  "total_return": -0.17147611041440897,
+  "ann_vol": 0.20467908954652247,
+  "sharpe": -0.9440221883728506,
+  "max_drawdown": -0.2905343705189428
+ },
+ {
+  "world": "null (no skill)",
+  "strategy": "EQUAL",
+  "total_return": -0.14216989763649762,
+  "ann_vol": 0.1721772183232952,
+  "sharpe": -0.9394046897658653,
+  "max_drawdown": -0.2475942626503306
+ },
+ {
+  "world": "null (no skill)",
+  "strategy": "INVVOL",
+  "total_return": -0.14482569020893843,
+  "ann_vol": 0.1724400007475469,
+  "sharpe": -0.9561130213718614,
+  "max_drawdown": -0.24877883860479116
+ },
+ {
+  "world": "null (no skill)",
+  "strategy": "CONSENSUS",
+  "total_return": -0.16231583422711962,
+  "ann_vol": 0.2064249772702145,
+  "sharpe": -0.9374642400451771,
+  "max_drawdown": -0.29519081249538603
+ },
+ {
+  "world": "null (no skill)",
+  "strategy": "PERFTILT",
+  "total_return": -0.14433382801921904,
+  "ann_vol": 0.18349501155365322,
+  "sharpe": -0.9155829282289637,
+  "max_drawdown": -0.25966547254657646
+ },
+ {
+  "world": "null (no skill)",
+  "strategy": "EQUAL+OVERLAY",
+  "total_return": -0.0970968304168506,
+  "ann_vol": 0.13609060600438375,
+  "sharpe": -0.8541454998781904,
+  "max_drawdown": -0.18770251542416777
+ },
+ {
+  "world": "null (no skill)",
+  "strategy": "INVVOL+OVERLAY",
+  "total_return": -0.09852520189358044,
+  "ann_vol": 0.1362992710389121,
+  "sharpe": -0.8630124124908918,
+  "max_drawdown": -0.18821679226214932
+ },
+ {
+  "world": "null (no skill)",
+  "strategy": "SPY",
+  "total_return": 0.2054852416075271,
+  "ann_vol": 0.18613160661001005,
+  "sharpe": 0.9301744016024156,
+  "max_drawdown": -0.28154261018186233
+ },
+ {
+  "world": "live-like skill (engine Sharpe ~1.5)",
+  "strategy": "avg single engine",
+  "total_return": 0.4821387585655716,
+  "ann_vol": 0.20478335198063374,
+  "sharpe": 1.8692924394537642,
+  "max_drawdown": -0.1320704380924278
+ },
+ {
+  "world": "live-like skill (engine Sharpe ~1.5)",
+  "strategy": "EQUAL",
+  "total_return": 0.5336232035231602,
+  "ann_vol": 0.17392138955657416,
+  "sharpe": 2.3879688799712215,
+  "max_drawdown": -0.09635311057540698
+ },
+ {
+  "world": "live-like skill (engine Sharpe ~1.5)",
+  "strategy": "INVVOL",
+  "total_return": 0.5312938654847263,
+  "ann_vol": 0.17405894029933627,
+  "sharpe": 2.3793994163182823,
+  "max_drawdown": -0.09643484813193708
+ },
+ {
+  "world": "live-like skill (engine Sharpe ~1.5)",
+  "strategy": "CONSENSUS",
+  "total_return": 0.5794497804945424,
+  "ann_vol": 0.20906501116700887,
+  "sharpe": 2.1636086296888903,
+  "max_drawdown": -0.12490031805942145
+ },
+ {
+  "world": "live-like skill (engine Sharpe ~1.5)",
+  "strategy": "PERFTILT",
+  "total_return": 0.5367612324221541,
+  "ann_vol": 0.18243991058115816,
+  "sharpe": 2.343988539407022,
+  "max_drawdown": -0.10376981146044152
+ },
+ {
+  "world": "live-like skill (engine Sharpe ~1.5)",
+  "strategy": "EQUAL+OVERLAY",
+  "total_return": 0.5092755379787038,
+  "ann_vol": 0.16623536970046238,
+  "sharpe": 2.346173224365848,
+  "max_drawdown": -0.09133494808043821
+ },
+ {
+  "world": "live-like skill (engine Sharpe ~1.5)",
+  "strategy": "INVVOL+OVERLAY",
+  "total_return": 0.5083622319771635,
+  "ann_vol": 0.16666221760153294,
+  "sharpe": 2.34754881588768,
+  "max_drawdown": -0.09136935078041487
+ },
+ {
+  "world": "live-like skill (engine Sharpe ~1.5)",
+  "strategy": "SPY",
+  "total_return": 0.2054852416075271,
+  "ann_vol": 0.18613160661001005,
+  "sharpe": 0.9301744016024156,
+  "max_drawdown": -0.28154261018186233
+ },
+ {
+  "world": "live-like skill + common crash",
+  "strategy": "avg single engine",
+  "total_return": 0.17152502732853978,
+  "ann_vol": 0.21667083723323344,
+  "sharpe": 0.7531710046658153,
+  "max_drawdown": -0.25449889770679257
+ },
+ {
+  "world": "live-like skill + common crash",
+  "strategy": "EQUAL",
+  "total_return": 0.21222289756976698,
+  "ann_vol": 0.18682420551253537,
+  "sharpe": 1.0453600680393698,
+  "max_drawdown": -0.22903918866933337
+ },
+ {
+  "world": "live-like skill + common crash",
+  "strategy": "INVVOL",
+  "total_return": 0.2134118959040403,
+  "ann_vol": 0.1866189853503939,
+  "sharpe": 1.052393938850056,
+  "max_drawdown": -0.2289340030405508
+ },
+ {
+  "world": "live-like skill + common crash",
+  "strategy": "CONSENSUS",
+  "total_return": 0.2648800263363643,
+  "ann_vol": 0.22170417049522861,
+  "sharpe": 1.114602329823775,
+  "max_drawdown": -0.2368961161315613
+ },
+ {
+  "world": "live-like skill + common crash",
+  "strategy": "PERFTILT",
+  "total_return": 0.19390084611927186,
+  "ann_vol": 0.19367331513222769,
+  "sharpe": 0.9504005834572362,
+  "max_drawdown": -0.2426608630405265
+ },
+ {
+  "world": "live-like skill + common crash",
+  "strategy": "EQUAL+OVERLAY",
+  "total_return": 0.16747350933396732,
+  "ann_vol": 0.14887751143258615,
+  "sharpe": 1.0280545742834153,
+  "max_drawdown": -0.17302688828379775
+ },
+ {
+  "world": "live-like skill + common crash",
+  "strategy": "INVVOL+OVERLAY",
+  "total_return": 0.17085628844264242,
+  "ann_vol": 0.14889559813604852,
+  "sharpe": 1.0473212229805542,
+  "max_drawdown": -0.17308273661072893
+ },
+ {
+  "world": "live-like skill + common crash",
+  "strategy": "SPY",
+  "total_return": 0.003413764839187261,
+  "ann_vol": 0.19706259090511458,
+  "sharpe": -0.5162778207944307,
+  "max_drawdown": -0.4051538157535175
+ },
+ {
+  "world": "strong skill (engine Sharpe ~3.5)",
+  "strategy": "avg single engine",
+  "total_return": 1.3195714056274785,
+  "ann_vol": 0.2053993755148879,
+  "sharpe": 3.947761775466463,
+  "max_drawdown": -0.09169381821545405
+ },
+ {
+  "world": "strong skill (engine Sharpe ~3.5)",
+  "strategy": "EQUAL",
+  "total_return": 1.4080873417730522,
+  "ann_vol": 0.1787064623723914,
+  "sharpe": 4.737444737636322,
+  "max_drawdown": -0.06981342845242176
+ },
+ {
+  "world": "strong skill (engine Sharpe ~3.5)",
+  "strategy": "INVVOL",
+  "total_return": 1.402763057312581,
+  "ann_vol": 0.17876255486019763,
+  "sharpe": 4.7212513394089015,
+  "max_drawdown": -0.06999061293560065
+ },
+ {
+  "world": "strong skill (engine Sharpe ~3.5)",
+  "strategy": "CONSENSUS",
+  "total_return": 1.8048128268867734,
+  "ann_vol": 0.20610890464594384,
+  "sharpe": 4.787151071187575,
+  "max_drawdown": -0.07635096240688126
+ },
+ {
+  "world": "strong skill (engine Sharpe ~3.5)",
+  "strategy": "PERFTILT",
+  "total_return": 1.4059601246299107,
+  "ann_vol": 0.18214518293952908,
+  "sharpe": 4.680565102964022,
+  "max_drawdown": -0.07136194747762158
+ },
+ {
+  "world": "strong skill (engine Sharpe ~3.5)",
+  "strategy": "EQUAL+OVERLAY",
+  "total_return": 1.3543458482676836,
+  "ann_vol": 0.17520152337684008,
+  "sharpe": 4.713755119475962,
+  "max_drawdown": -0.06935098398800313
+ },
+ {
+  "world": "strong skill (engine Sharpe ~3.5)",
+  "strategy": "INVVOL+OVERLAY",
+  "total_return": 1.3487021870529008,
+  "ann_vol": 0.17521992210583637,
+  "sharpe": 4.697264606633106,
+  "max_drawdown": -0.06949581226538899
+ },
+ {
+  "world": "strong skill (engine Sharpe ~3.5)",
+  "strategy": "SPY",
+  "total_return": 0.2054852416075271,
+  "ann_vol": 0.18613160661001005,
+  "sharpe": 0.9301744016024156,
+  "max_drawdown": -0.28154261018186233
+ }
+]
