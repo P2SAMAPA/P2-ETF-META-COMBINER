@@ -14,8 +14,8 @@ import picks as PK
 warnings.filterwarnings("ignore")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("meta")
-CODE_VERSION = "2026-12-07.1"
-REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics"), "picks": ("picks_from_dir", "to_trading_days", "download")}
+CODE_VERSION = "2026-12-07.3"
+REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS", "SELECT"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics"), "picks": ("picks_from_dir", "to_trading_days", "download", "schema_lines", "file_date")}
 
 
 def check_versions():
@@ -120,11 +120,23 @@ def run(push: bool = True):
             by_file[e], diag[e] = PK.picks_from_dir(e, root)
         except Exception as ex:
             log.error("%s failed: %s", e, ex); diag[e] = {"error": str(ex)}
-        log.info("%s: %s", e, {k: v for k, v in diag[e].items() if k in ("files_with_pick", "first", "last", "used_fallback_path", "top_picks", "paths_used")})
+        log.info("%s: %s", e, {k: v for k, v in diag[e].items() if k in ("json_files_seen", "dates_with_pick", "excluded_by_name", "undated_files", "files_without_the_configured_window", "first", "last", "recent_picks", "top_picks", "paths_used", "file_name_patterns", "paths_seen_in_unmatched_files")})
     by_file = {e: s for e, s in by_file.items() if len(s)}
     if not by_file:
         raise RuntimeError("No engine produced any pick; see the log above.")
     out = analyse(by_file, prices)
+    ok = [e for e in config.REPOS if e in by_file]
+    dq = {"engines_expected": len(config.REPOS), "engines_with_picks": len(ok), "engines_missing": [e for e in config.REPOS if e not in by_file]}
+    mism = []
+    for e, months in out.get("reconstruction_vs_table", {}).items():
+        d = [abs(v["rebuilt_pct"] - v["table_pct"]) for v in months.values() if v.get("rebuilt_pct") is not None and v.get("table_pct") is not None and not str(list(months)[-1]) in ()]
+        if d:
+            mism.append((e, float(np.median(d))))
+    dq["median_abs_gap_vs_table_pts"] = {e: v for e, v in mism}
+    dq["usable"] = bool(len(ok) == len(config.REPOS) and all(v <= 3.0 for _, v in mism))
+    out["data_quality"] = dq
+    if not dq["usable"]:
+        log.error("DATA QUALITY: results are NOT a faithful combination of the four engines: %s", dq)
     out.update({"run_date": datetime.now().strftime("%Y-%m-%d"), "algorithm": "META-COMBINER", "extraction": diag, "settings": {k: getattr(config, k) for k in ("COST_BPS", "LAG_DAYS", "VOL_WINDOW", "PERF_WINDOW", "TARGET_VOL", "DD_BRAKE", "DD_RESET", "DD_SCALE")}})
     vp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "validation_results.json")
     if os.path.exists(vp):

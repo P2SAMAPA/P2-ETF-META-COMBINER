@@ -18,60 +18,120 @@ DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
 
 def _walk(node, path, rows):
+    """rows: (path, key, pick, score, rank) for every pick-like field; rank is the 'rank'/'position' of the same dict if it has one."""
     if isinstance(node, dict):
         sc = {k: v for k, v in node.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        rank = next((sc[k] for k in ("rank", "position", "rank_pos") if k in sc), None)
         for k, v in node.items():
             if str(k).lower() in PICK_KEYS and isinstance(v, str) and TICKER_RE.match(v):
                 score = next((sc[s] for s in SCORE_KEYS if s in sc), None)
-                rows.append((path, str(k), v, score))
+                rows.append((path, str(k), v, score, rank))
         if str(path.split(".")[-1]).lower() in WEIGHT_KEYS and node and all(isinstance(v, (int, float)) for v in node.values()):
-            top = max(node, key=lambda t: node[t]); rows.append((path, "weights_argmax", top, node[top]))
+            top = max(node, key=lambda t: node[t]); rows.append((path, "weights_argmax", top, node[top], None))
         for k, v in node.items():
             _walk(v, path + "." + str(k) if path else str(k), rows)
     elif isinstance(node, list):
-        for i, v in enumerate(node[:60]):
+        for i, v in enumerate(node[:80]):
             _walk(v, "%s[%d]" % (path, i), rows)
 
 
-def choose_pick(rows, engine, allowed):
-    """rows: [(path, key, pick, score)] from one file -> (pick, path, used_preference) or None."""
-    cand = [r for r in rows if r[2] in allowed and r[1] != "weights_argmax"] or [r for r in rows if r[2] in allowed]
+def _best(rows):
+    """Among candidate rows: the one with rank 1 (lowest rank) if ranks exist, else the highest score."""
+    ranked = [r for r in rows if isinstance(r[4], (int, float))]
+    if ranked:
+        return min(ranked, key=lambda r: r[4])
+    return max(rows, key=lambda r: (r[3] if isinstance(r[3], (int, float)) else -1e9))
+
+
+def choose_pick(rows, engine, fname=""):
+    """STRICT: rows -> (pick, path) from exactly the window configured in config.SELECT[engine], or None. There is no fallback to any other window."""
+    sel = config.SELECT.get(engine, {})
+    cand = [r for r in rows if r[1] != "weights_argmax"] or list(rows)
+    if "path" in sel:
+        cand = [r for r in cand if re.search(sel["path"], r[0])]
+    if "window" in sel:
+        cand = [r for r in cand if re.search(sel["window"], fname) or re.search(sel["window"], r[0])]
     if not cand:
         return None
-    for rx in config.PATH_PREF.get(engine, []):
-        hit = [r for r in cand if re.search(rx, r[0])]
-        if hit:
-            best = max(hit, key=lambda r: (r[3] if isinstance(r[3], (int, float)) else -1e9))
-            return best[2], best[0], True
-    best = max(cand, key=lambda r: (r[3] if isinstance(r[3], (int, float)) else -1e9))
-    return best[2], best[0], False
+    b = _best(cand)
+    return b[2], b[0]
 
 
-def picks_from_dir(engine, root, allowed=None):
+DATE_KEYS = ("run_date", "date", "signal_date", "generated_at", "as_of", "last_data_date", "timestamp", "last_updated")
+
+
+def file_date(name, data):
+    """Date of a daily file: YYYY-MM-DD / YYYYMMDD / YYYY_MM_DD in the file name, else a date-like field inside the JSON."""
+    for m in re.finditer(r"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})", name):
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return pd.Timestamp(year=y, month=mo, day=d)
+    if isinstance(data, dict):
+        for k in DATE_KEYS:
+            v = data.get(k)
+            if isinstance(v, str) and re.match(r"20\d{2}-\d{2}-\d{2}", v):
+                return pd.Timestamp(v[:10])
+    return None
+
+
+def schema_lines(node, path="", depth=0, out=None, limit=200):
+    out = [] if out is None else out
+    if len(out) >= limit or depth > 5:
+        return out
+    if isinstance(node, dict):
+        for k, v in list(node.items())[:40]:
+            pth = path + "." + str(k) if path else str(k)
+            out.append("%s : %s" % (pth, type(v).__name__ if not isinstance(v, (dict, list)) else "%s(%d)" % (type(v).__name__, len(v))))
+            schema_lines(v, pth, depth + 1, out, limit)
+    elif isinstance(node, list) and node:
+        schema_lines(node[0], path + "[0]", depth + 1, out, limit)
+    return out
+
+
+def picks_from_dir(engine, root):
     """-> (Series indexed by file date of the engine's equity pick, diagnostics dict)."""
-    allowed = set(config.EQUITY) if allowed is None else allowed
-    out, paths_used, fallback, none, bad = {}, {}, 0, 0, []
-    for p in sorted(glob.glob(os.path.join(root, "**", "*.json"), recursive=True)):
-        m = DATE_RE.search(os.path.basename(p))
-        if not m:
-            continue
+    exclude = re.compile(config.EXCLUDE_NAME_RE, re.I)
+    by_date, paths_used, none, bad, undated, excluded, unmatched = {}, {}, 0, [], 0, 0, {}
+    all_paths = sorted(glob.glob(os.path.join(root, "**", "*.json"), recursive=True))
+    patterns = {}
+    first_schema = last_schema = None
+    for p in all_paths:
+        nm = os.path.basename(p)
+        patterns[re.sub(r"\d", "#", nm)] = patterns.get(re.sub(r"\d", "#", nm), 0) + 1
+        if exclude.search(nm):
+            excluded += 1; continue
         try:
             data = json.load(open(p))
         except Exception:
-            bad.append(os.path.basename(p)); continue
+            bad.append(nm); continue
+        d = file_date(nm, data)
+        if d is None:
+            undated += 1; continue
+        if first_schema is None:
+            first_schema = (nm, schema_lines(data))
+        last_schema = (nm, schema_lines(data))
         rows = []
         _walk(data, "", rows)
-        ch = choose_pick(rows, engine, allowed)
+        ch = choose_pick(rows, engine, nm)
         if ch is None:
-            none += 1; continue
-        pick, path, pref = ch
-        out[pd.Timestamp(m.group(1))] = pick
-        paths_used[re.sub(r"\[\d+\]", "[i]", path)] = paths_used.get(re.sub(r"\[\d+\]", "[i]", path), 0) + 1
-        fallback += 0 if pref else 1
-    s = pd.Series(out).sort_index()
-    return s, {"files_with_pick": len(s), "files_without_equity_pick": none, "unreadable": bad[:5], "paths_used": paths_used, "used_fallback_path": fallback,
-               "first": str(s.index.min().date()) if len(s) else None, "last": str(s.index.max().date()) if len(s) else None,
-               "top_picks": s.value_counts().head(6).to_dict() if len(s) else {}}
+            none += 1
+            for r in rows:
+                q = re.sub(r"\[\d+\]", "[i]", r[0])
+                if q not in unmatched and len(unmatched) < 14:
+                    unmatched[q] = nm
+            continue
+        pick, path = ch
+        key = -len(nm)                                   # one pick per date: the plain daily file (shortest name) if several files share the date
+        if d not in by_date or key > by_date[d][0]:
+            by_date[d] = (key, pick, re.sub(r"\[\d+\]", "[i]", path), True)
+    s = pd.Series({d: v[1] for d, v in by_date.items()}).sort_index() if by_date else pd.Series(dtype=object)
+    for v in by_date.values():
+        paths_used[v[2]] = paths_used.get(v[2], 0) + 1
+    return s, {"json_files_seen": len(all_paths), "excluded_by_name": excluded, "undated_files": undated, "files_without_the_configured_window": none, "paths_seen_in_unmatched_files": unmatched, "select_rule": config.SELECT.get(engine), "unreadable": bad[:5],
+               "file_name_patterns": dict(sorted(patterns.items(), key=lambda kv: -kv[1])[:8]), "dates_with_pick": len(s), "paths_used": paths_used,
+               "recent_picks": {str(k.date()): v for k, v in list(s.tail(6).items())}, "first": str(s.index.min().date()) if len(s) else None, "last": str(s.index.max().date()) if len(s) else None,
+               "top_picks": {str(k): int(v) for k, v in s.value_counts().head(6).items()} if len(s) else {},
+               "schema_first": first_schema, "schema_last": last_schema}
 
 
 def to_trading_days(by_file: pd.Series, dates: pd.DatetimeIndex, lag_days: int = None, max_age: int = None) -> pd.Series:
@@ -94,4 +154,4 @@ def download(engine, repo, token=None):
     return snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=["*.json"], token=token or None, local_dir=os.path.join("snap", engine))
 
 
-CODE_VERSION = "2026-12-07.1"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-07.3"      # a LITERAL in every module: a file from another release is named by trainer.py

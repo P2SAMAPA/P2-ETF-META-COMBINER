@@ -33,20 +33,34 @@ def make_market(n, skill, shared, crash, seed, phi=0.9, a_sd=0.0022):
 
 
 def write_mock(picks, root, idx):
-    """Write one file per calendar date d containing the pick for the NEXT trading day, in three different layouts."""
+    """One file per calendar date d holding the pick for the NEXT trading day, in layouts that reproduce the failures seen on the live repos:
+    GRANGER   daily file + a 'breakdown' file on the same date whose (higher-scoring) pick is WRONG       -> must be ignored
+    DEEPM     date without dashes in the file name (YYYYMMDD); option_A is fixed income, option_B equity    -> must read option_B
+    ANP       a ranked list in which rank 1 has the LOWER score; plus a second file type with no pick     -> must take rank 1
+    AMORTVAR  no date in the file name at all, the date is inside the JSON                                -> must use the in-file date"""
     shutil.rmtree(root, ignore_errors=True)
     names = ["GRANGER_321", "DEEPM_23", "ANP_108", "AMORTVAR_197"]
     for e, name in enumerate(names):
         os.makedirs(os.path.join(root, name))
         for k in range(len(idx) - 1):
             d, nxt_pick = idx[k], picks[e].iloc[k + 1]
-            if name == "GRANGER_321":
-                obj = {"run_date": str(d.date()), "universes": {"EQUITY_SECTORS": {"top_buys": [{"ticker": nxt_pick, "z_score": 2.0}, {"ticker": "XLU", "z_score": 1.0}], "full_scores": {}}}}
+            ds = str(d.date())
+            def put(fn, obj):
+                json.dump(obj, open(os.path.join(root, name, fn), "w"))
+            if name == "GRANGER_321":      # traps: other universe, other windows and the breakdown file all carry DIFFERENT, higher-scoring picks
+                put("dynamic_granger_%s.json" % ds, {"run_date": ds, "universes": {
+                    "EQUITY_SECTORS": {"top_buys": [{"ticker": "XLU", "z_score": 7.0}], "windows": {"252": {"top_buys": [{"ticker": "XLE", "z_score": 6.0}]}}},
+                    "COMBINED": {"top_buys": [{"ticker": "XLV", "z_score": 5.0}], "windows": {"126": {"top_buys": [{"ticker": "XLP", "z_score": 9.0}]},
+                                 "252": {"top_buys": [{"ticker": nxt_pick, "z_score": 2.0}, {"ticker": "XLF", "z_score": 1.5}]}, "504": {"top_buys": [{"ticker": "IWM", "z_score": 8.0}]}}}}})
+                put("dynamic_granger_breakdown_%s.json" % ds, {"run_date": ds, "universes": {"COMBINED": {"windows": {"252": {"top_buys": [{"ticker": "XLP", "z_score": 9.0}]}}}}})
             elif name == "DEEPM_23":
-                obj = {"generated_at": str(d), "option_A": {"pick": "TLT", "conviction": 0.9, "weights": {"TLT": 1.0}}, "option_B": {"pick": nxt_pick, "conviction": 0.5, "weights": {nxt_pick: 1.0}}}
-            else:
-                obj = {"date": str(d.date()), "results": {"COMBINED": {"top_etf": nxt_pick, "probability": 0.5}, "FI": {"top_etf": "TLT"}}}
-            json.dump(obj, open(os.path.join(root, name, "%s_%s.json" % (name.lower(), d.date())), "w"))
+                put("deepm_results_%s.json" % ds.replace("-", ""), {"generated_at": ds + "T06:12:00", "option_A": {"pick": "TLT", "conviction": 0.9, "weights": {"TLT": 1.0}}, "option_B": {"pick": nxt_pick, "conviction": 0.5, "weights": {nxt_pick: 1.0}}})
+            elif name == "ANP_108":        # combined window AND equity window in one file; rank 1 has the LOWER score; second file type has no pick
+                put("anp_%s.json" % ds, {"date": ds, "combined": {"latest_ranked": [{"ticker": nxt_pick, "rank": 1, "score": 0.1}, {"ticker": "XLU", "rank": 2, "score": 0.9}]},
+                                          "equity": {"latest_ranked": [{"ticker": "XLE", "rank": 1, "score": 0.5}]}})
+                put("anp_diag_%s.json" % ds, {"date": ds, "loss": 0.12, "epochs": 40})
+            else:                          # AMORT: no date in the file name; combined and equity windows
+                put("amort_run_%04d.json" % k, {"run_date": ds, "COMBINED": {"top_etf": nxt_pick, "probability": 0.5}, "EQUITY": {"top_etf": "XLE", "probability": 0.9}, "FI": {"top_etf": "TLT"}})
     return names
 
 
@@ -60,12 +74,12 @@ def main(seeds=8, n=260):
     names = write_mock(picks, root, rets.index)
     ok = True
     for e, name in enumerate(names):
-        s, d = PK.picks_from_dir(name, os.path.join(root, name), allowed=set(TICK))
+        s, d = PK.picks_from_dir(name, os.path.join(root, name))
         held = PK.to_trading_days(s, rets.index)
         cmp = held.iloc[1:]; want = picks[e].iloc[1:]
         match = float((cmp == want).mean())
         ok &= match > 0.999
-        print("extraction + lag, %-13s: %d files, picks held on day T match the engine's choice for T on %.1f%% of days | path used: %s" % (name, d["files_with_pick"], 100 * match, list(d["paths_used"])))
+        print("extraction + lag, %-13s: %d files, picks held on day T match the engine's choice for T on %.1f%% of days | path used: %s" % (name, d["dates_with_pick"], 100 * match, list(d["paths_used"])))
     print("   => lag alignment %s\n" % ("OK" if ok else "BROKEN"))
     # 2) combinations
     rows = []

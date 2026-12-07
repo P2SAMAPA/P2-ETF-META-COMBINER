@@ -78,7 +78,25 @@ def pct(x, d=1):
     return None if x is None else x * 100.0
 
 
+def quality_banner(data):
+    dq = data.get("data_quality")
+    if not dq:
+        return
+    if dq.get("usable"):
+        st.success("Data quality: all " + str(dq.get("engines_expected")) + " engines were read, and their rebuilt monthly returns are within 3 points (median) of your table.")
+        return
+    msgs = []
+    if dq.get("engines_missing"):
+        msgs.append("no picks could be read for: " + ", ".join(ENGINE_LABEL.get(e, e) for e in dq["engines_missing"]))
+    gaps = dq.get("median_abs_gap_vs_table_pts", {})
+    bad = {e: g for e, g in gaps.items() if g is not None and g > 3.0}
+    if bad:
+        msgs.append("rebuilt monthly returns differ from your table by a median of " + ", ".join(ENGINE_LABEL.get(e, e) + " " + "%.1f" % g + " pts" for e, g in bad.items()))
+    st.error("These results are NOT a faithful combination of the four engines: " + "; ".join(msgs) + ". See the Engines tab for what was read from each repo. Do not rely on the numbers until this is resolved.")
+
+
 def render_tomorrow(data):
+    quality_banner(data)
     tm = data.get("tomorrow", {})
     st.markdown('<div class="banner">Each engine\'s daily stream is <b>rebuilt from its published picks</b> (pick in the file dated before day T, held close to close, ' + str(data["settings"]["COST_BPS"])
                 + ' bps per full switch) and combined using only past data. The engines were chosen after their results were seen, so combinations of them inherit that selection. These are research outputs, not advice.</div>', unsafe_allow_html=True)
@@ -109,6 +127,7 @@ def render_tomorrow(data):
 
 
 def render_performance(data):
+    quality_banner(data)
     periods = [p for p in ("all_four_active", "full", "last_60_days") if p in data["strategies"]]
     p = st.selectbox("Period", periods, format_func=lambda k: PERIOD_LABEL.get(k, k) + "  (" + " to ".join(data["periods"][k]) + ")")
     rows = []
@@ -165,11 +184,24 @@ def render_engines(data):
     ex = data.get("extraction", {})
     erows = []
     for e, d in ex.items():
-        erows.append({"Engine": ENGINE_LABEL.get(e, e), "Files with a pick": d.get("files_with_pick"), "First file": d.get("first"), "Last file": d.get("last"), "Fallback path used": d.get("used_fallback_path"),
-                      "Path(s) read": ", ".join((d.get("paths_used") or {}).keys()), "Most frequent picks": ", ".join(k + " " + str(v) for k, v in (d.get("top_picks") or {}).items()), "Error": d.get("error")})
+        erows.append({"Engine": ENGINE_LABEL.get(e, e), "JSON files seen": d.get("json_files_seen"), "Dates with a pick": d.get("dates_with_pick"), "Files without the configured window": d.get("files_without_the_configured_window"),
+                      "Excluded by name": d.get("excluded_by_name"), "First": d.get("first"), "Last": d.get("last"), "Rule": json.dumps(d.get("select_rule")), "Path read": ", ".join((d.get("paths_used") or {}).keys()),
+                      "Most frequent picks": ", ".join(k + " " + str(v) for k, v in (d.get("top_picks") or {}).items()), "Error": d.get("error")})
     if erows:
-        st.markdown("###### What was read from each engine's repo")
+        st.markdown("###### What was read from each engine's repo (strict window rule, no fallback)")
         st.dataframe(pd.DataFrame(erows), use_container_width=True, hide_index=True)
+        st.markdown("###### Latest picks read, with the date of the file they came from: compare these with your own engine dashboards")
+        rp = {ENGINE_LABEL.get(e, e): d.get("recent_picks") or {} for e, d in ex.items()}
+        dates = sorted({k for v in rp.values() for k in v})
+        if dates:
+            st.dataframe(pd.DataFrame({n: [v.get(dt) for dt in dates] for n, v in rp.items()}, index=dates), use_container_width=True)
+        for e, d in ex.items():
+            if d.get("paths_seen_in_unmatched_files"):
+                with st.expander(ENGINE_LABEL.get(e, e) + ": paths found in files that did NOT contain the configured window"):
+                    st.write(d["paths_seen_in_unmatched_files"])
+            if d.get("schema_first"):
+                with st.expander(ENGINE_LABEL.get(e, e) + ": layout of the first file read (" + str(d["schema_first"][0]) + ")"):
+                    st.code("\n".join(d["schema_first"][1][:120]))
 
 
 def render_validation(data):
