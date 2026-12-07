@@ -152,4 +152,4 @@ def metrics(net: pd.Series) -> dict:
             "monthly": {str(k): float(v) for k, v in mon.items()}}
 
 
-CODE_VERSION = "2026-12-07.3"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-07.4"      # a LITERAL in every module: a file from another release is named by trainer.py

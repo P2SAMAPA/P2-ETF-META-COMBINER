@@ -14,8 +14,8 @@ import picks as PK
 warnings.filterwarnings("ignore")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("meta")
-CODE_VERSION = "2026-12-07.3"
-REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS", "SELECT"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics"), "picks": ("picks_from_dir", "to_trading_days", "download", "schema_lines", "file_date")}
+CODE_VERSION = "2026-12-07.4"
+REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS", "SELECT", "HISTORY_FILE", "LAGS_TO_TRY"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics"), "picks": ("picks_from_dir", "to_trading_days", "download", "download_file_history", "schema_lines", "file_date")}
 
 
 def check_versions():
@@ -60,7 +60,23 @@ def analyse(by_file: dict, prices: pd.DataFrame) -> dict:
     nxt = dates[-1] + pd.offsets.BDay(1)
     ext = pd.DatetimeIndex(list(dates) + [nxt])
     rets_x = pd.concat([rets, pd.DataFrame(0.0, index=[nxt], columns=cols)])
-    P = pd.DataFrame({e: PK.to_trading_days(s, ext) for e, s in by_file.items()})
+    # timing: is a file dated D used from the next trading day (lag 1) or on day D itself (lag 0, files written after midnight UTC)? Chosen per engine by the closest match to the user's own monthly table.
+    lag_check, lag = {}, {}
+    last_month = str(dates[-1].to_period("M"))
+    for e, s in by_file.items():
+        gaps = {}
+        for lg in config.LAGS_TO_TRY:
+            Pe = PK.to_trading_days(s, ext, lag_days=lg)
+            Pe = Pe.where(Pe.isin(cols), np.nan)
+            if Pe.notna().any():
+                ne = C.run(C.onehot(Pe, cols), rets_x)[0].loc[Pe.first_valid_index():dates[-1]]
+                mon = C.metrics(ne).get("monthly", {})
+                d_ = [abs(mon[m] * 100 - v) for m, v in config.TABLE.get(e, {}).items() if m in mon and m != last_month]
+                gaps[lg] = float(np.mean(d_)) if d_ else None
+        valid = {k: v for k, v in gaps.items() if v is not None}
+        lag[e] = min(valid, key=valid.get) if valid else config.LAG_DAYS
+        lag_check[e] = {"mean_abs_gap_pts_by_lag": {str(k): v for k, v in gaps.items()}, "chosen_lag": lag[e]}
+    P = pd.DataFrame({e: PK.to_trading_days(s, ext, lag_days=lag[e]) for e, s in by_file.items()})
     P = P.where(P.isin(cols), np.nan)
     EW = C.engine_weights(P, cols)
     eng_net = pd.DataFrame({e: C.run(EW[e], rets_x)[0] for e in P.columns})
@@ -91,6 +107,7 @@ def analyse(by_file: dict, prices: pd.DataFrame) -> dict:
         tab = config.TABLE.get(e, {})
         rec[e] = {mo: {"rebuilt_pct": _f(m.get(mo, np.nan) * 100) if mo in m else None, "table_pct": v} for mo, v in tab.items()}
     res["reconstruction_vs_table"] = rec
+    res["lag_check"] = lag_check
     # agreement between engines
     act = P.loc[dates]
     n_act = act.notna().sum(axis=1)
@@ -116,11 +133,11 @@ def run(push: bool = True):
     by_file, diag = {}, {}
     for e, repo in config.REPOS.items():
         try:
-            root = PK.download(e, repo, config.HF_TOKEN)
+            root = PK.download_file_history(e, repo, config.HF_TOKEN, config.HISTORY_FILE[e]) if e in config.HISTORY_FILE else PK.download(e, repo, config.HF_TOKEN)
             by_file[e], diag[e] = PK.picks_from_dir(e, root)
         except Exception as ex:
             log.error("%s failed: %s", e, ex); diag[e] = {"error": str(ex)}
-        log.info("%s: %s", e, {k: v for k, v in diag[e].items() if k in ("json_files_seen", "dates_with_pick", "excluded_by_name", "undated_files", "files_without_the_configured_window", "first", "last", "recent_picks", "top_picks", "paths_used", "file_name_patterns", "paths_seen_in_unmatched_files")})
+        log.info("%s: %s", e, {k: v for k, v in diag[e].items() if k in ("json_files_seen", "dates_with_pick", "excluded_by_name", "skipped_not_the_configured_file_type", "undated_files", "files_without_the_configured_window", "first", "last", "recent_picks", "top_picks", "paths_used", "file_name_patterns", "paths_seen_in_unmatched_files")})
     by_file = {e: s for e, s in by_file.items() if len(s)}
     if not by_file:
         raise RuntimeError("No engine produced any pick; see the log above.")

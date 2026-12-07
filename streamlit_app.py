@@ -170,6 +170,15 @@ def render_engines(data):
         fig = go.Figure(go.Heatmap(z=z, x=[ENGINE_LABEL.get(n, n) for n in names], y=[ENGINE_LABEL.get(n, n) for n in names], zmin=-1, zmax=1, colorscale="RdBu", reversescale=True, text=[[("" if v is None else "%.2f" % v) for v in r] for r in z], texttemplate="%{text}"))
         fig.update_layout(height=330, margin=dict(l=10, r=10, t=30, b=10), title="Correlation of the engines' daily net returns")
         st.plotly_chart(fig, use_container_width=True, key="cor")
+    lc = data.get("lag_check", {})
+    if lc:
+        lrows = []
+        for e, d in lc.items():
+            g = d.get("mean_abs_gap_pts_by_lag", {})
+            lrows.append({"Engine": ENGINE_LABEL.get(e, e), "Gap to your table if a file dated D applies from D+1 (pts/month)": g.get("1"), "Gap if it applies on day D itself (pts/month)": g.get("0"), "Chosen": "applies on day D" if d.get("chosen_lag") == 0 else "applies from D+1"})
+        st.markdown("###### Timing: which interpretation of the file dates reproduces your own monthly table best")
+        st.dataframe(pd.DataFrame(lrows).style.format({"Gap to your table if a file dated D applies from D+1 (pts/month)": "{:.2f}", "Gap if it applies on day D itself (pts/month)": "{:.2f}"}, na_rep="n/a"), use_container_width=True, hide_index=True)
+        st.caption("Files written after midnight UTC (before the US open) belong to that same calendar day's close-to-close return. A pick published after yesterday's close cannot capture yesterday-close to today-close; the part of the return that happens overnight is not tradeable at that pick.")
     rec = data.get("reconstruction_vs_table", {})
     rows = []
     for e, months in rec.items():

@@ -11,7 +11,7 @@ import config
 
 log = logging.getLogger("picks")
 PICK_KEYS = {"pick", "top_pick", "top_etf", "ticker", "selected", "selection", "best_etf", "recommended", "recommendation", "etf", "symbol", "top1", "top_1", "asset", "winner"}
-SCORE_KEYS = ("conviction", "score", "z_score", "probability", "confidence", "prob", "expected_return", "mu", "q_value", "advantage", "weight")
+SCORE_KEYS = ("conviction", "score", "z_score", "avi_score_norm", "avi_score", "raw_score", "probability", "confidence", "prob", "expected_return", "mu", "q_value", "advantage", "weight")
 WEIGHT_KEYS = {"weights", "allocation", "allocations", "positions", "portfolio"}
 TICKER_RE = re.compile(r"^[A-Z]{2,5}$")
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -91,6 +91,8 @@ def schema_lines(node, path="", depth=0, out=None, limit=200):
 def picks_from_dir(engine, root):
     """-> (Series indexed by file date of the engine's equity pick, diagnostics dict)."""
     exclude = re.compile(config.EXCLUDE_NAME_RE, re.I)
+    name_inc = config.SELECT.get(engine, {}).get("name")                       # some engines keep the data we need ONLY in a specific file type
+    not_included = 0
     by_date, paths_used, none, bad, undated, excluded, unmatched = {}, {}, 0, [], 0, 0, {}
     all_paths = sorted(glob.glob(os.path.join(root, "**", "*.json"), recursive=True))
     patterns = {}
@@ -98,7 +100,10 @@ def picks_from_dir(engine, root):
     for p in all_paths:
         nm = os.path.basename(p)
         patterns[re.sub(r"\d", "#", nm)] = patterns.get(re.sub(r"\d", "#", nm), 0) + 1
-        if exclude.search(nm):
+        if name_inc:
+            if not re.search(name_inc, nm, re.I):
+                not_included += 1; continue
+        elif exclude.search(nm):
             excluded += 1; continue
         try:
             data = json.load(open(p))
@@ -121,13 +126,13 @@ def picks_from_dir(engine, root):
                     unmatched[q] = nm
             continue
         pick, path = ch
-        key = -len(nm)                                   # one pick per date: the plain daily file (shortest name) if several files share the date
+        key = (-len(nm), nm)                             # one pick per date: the plain daily file (shortest name), and the LATEST run of the day (largest timestamp in the name)
         if d not in by_date or key > by_date[d][0]:
             by_date[d] = (key, pick, re.sub(r"\[\d+\]", "[i]", path), True)
     s = pd.Series({d: v[1] for d, v in by_date.items()}).sort_index() if by_date else pd.Series(dtype=object)
     for v in by_date.values():
         paths_used[v[2]] = paths_used.get(v[2], 0) + 1
-    return s, {"json_files_seen": len(all_paths), "excluded_by_name": excluded, "undated_files": undated, "files_without_the_configured_window": none, "paths_seen_in_unmatched_files": unmatched, "select_rule": config.SELECT.get(engine), "unreadable": bad[:5],
+    return s, {"json_files_seen": len(all_paths), "excluded_by_name": excluded, "skipped_not_the_configured_file_type": not_included, "undated_files": undated, "files_without_the_configured_window": none, "paths_seen_in_unmatched_files": unmatched, "select_rule": config.SELECT.get(engine), "unreadable": bad[:5],
                "file_name_patterns": dict(sorted(patterns.items(), key=lambda kv: -kv[1])[:8]), "dates_with_pick": len(s), "paths_used": paths_used,
                "recent_picks": {str(k.date()): v for k, v in list(s.tail(6).items())}, "first": str(s.index.min().date()) if len(s) else None, "last": str(s.index.max().date()) if len(s) else None,
                "top_picks": {str(k): int(v) for k, v in s.value_counts().head(6).items()} if len(s) else {},
@@ -149,9 +154,29 @@ def to_trading_days(by_file: pd.Series, dates: pd.DatetimeIndex, lag_days: int =
     return out
 
 
+def download_file_history(engine, repo, token=None, filename="latest_signals.json", max_commits=800):
+    """For repos that overwrite one 'latest' file daily: fetch that file as it was at every commit, written as <stem>_<commit date UTC>_<sha>.json so each is a dated daily file."""
+    from huggingface_hub import HfApi, hf_hub_download
+    api = HfApi()
+    commits = api.list_repo_commits(repo, repo_type="dataset", token=token or None)
+    out = os.path.join("snap", engine + "_history"); os.makedirs(out, exist_ok=True)
+    stem = os.path.splitext(filename)[0]; n = 0
+    for c in list(commits)[:max_commits]:
+        try:
+            src = hf_hub_download(repo_id=repo, filename=filename, repo_type="dataset", revision=c.commit_id, token=token or None)
+        except Exception:
+            continue                                                         # the file did not exist at that commit
+        stamp = c.created_at.strftime("%Y%m%d_%H%M%S")
+        with open(src, "rb") as fi, open(os.path.join(out, "%s_%s_%s.json" % (stem, stamp, c.commit_id[:7])), "wb") as fo:
+            fo.write(fi.read())
+        n += 1
+    log.info("%s: rebuilt history from %d commits that contained %s", engine, n, filename)
+    return out
+
+
 def download(engine, repo, token=None):
     from huggingface_hub import snapshot_download
     return snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=["*.json"], token=token or None, local_dir=os.path.join("snap", engine))
 
 
-CODE_VERSION = "2026-12-07.3"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-07.4"      # a LITERAL in every module: a file from another release is named by trainer.py
