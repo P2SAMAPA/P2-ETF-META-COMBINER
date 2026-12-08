@@ -35,8 +35,11 @@ SELECT = {
         {"name": "w4536_top_equity", "path": r"^universes\.COMBINED\.all_windows\[\d+\]\.top_etfs\[\d+\]$", "window_value": 4536, "equity_only": True},
         {"name": "w4536_scores_equity", "path": r"^universes\.COMBINED\.all_windows\[\d+\]\.all_scores_norm$", "window_value": 4536, "equity_only": True},
     ],
-    "DEEPM_23": [
+    "DEEPM_23": [              # latest_signals.json holds FOUR blocks: option_A, option_B, option_A_window, option_B_window (the window variants carry a winning_window); equity = option B
         {"name": "option_B", "path": r"(^|\.)option_B$"},
+        {"name": "option_B_window", "path": r"(^|\.)option_B_window$"},
+        {"name": "option_B_weights_argmax", "path": r"(^|\.)option_B\.weights$"},
+        {"name": "option_B_window_weights_argmax", "path": r"(^|\.)option_B_window\.weights$"},
     ],
 }
 # engines whose repo keeps only the LATEST file (overwritten daily): rebuild the daily history from the repo's commit history
@@ -65,4 +68,4 @@ TABLE = {
     "AMORTVAR_197": {"2026-06": 10.33, "2026-07": 21.24, "2026-08": 1.83, "2026-09": 9.47, "2026-10": -12.88, "2026-11": -4.58, "2026-12": 0.31},
     "GRANGER_321": {"2026-08": 12.36, "2026-09": 3.57, "2026-10": 4.73, "2026-11": -3.02, "2026-12": 2.64},
 }
-CODE_VERSION = "2026-12-08.3"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-08.4"      # a LITERAL in every module: a file from another release is named by trainer.py

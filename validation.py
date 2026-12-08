@@ -33,7 +33,7 @@ def make_market(n, skill, shared, crash, seed, phi=0.9, a_sd=0.0022):
 
 
 TRUE_LAG = {"GRANGER_321": 1, "DEEPM_23": 0, "ANP_108": 1, "AMORTVAR_197": 0}     # the file-date lag each mock engine really has
-TRUE_RULE = {"GRANGER_321": "combined_252_top", "DEEPM_23": "option_B", "ANP_108": "combined_rank1_equity", "AMORTVAR_197": "w4536_top_equity"}
+TRUE_RULE = {"GRANGER_321": "combined_252_top", "DEEPM_23": "option_B_window", "ANP_108": "combined_rank1_equity", "AMORTVAR_197": "w4536_top_equity"}
 
 
 def write_mock(picks, root, idx):
@@ -60,7 +60,10 @@ def write_mock(picks, root, idx):
                     "EQUITY_SECTORS": {"windows": {"252": {"top_buys": [{"ticker": "XLE", "z_score": 6.0}]}}},
                     "COMBINED": {"windows": {"126": {"top_buys": [{"ticker": "XLP", "z_score": 9.0}]}, "252": {"top_buys": [{"ticker": pick, "z_score": 2.0}, {"ticker": "XLF", "z_score": 1.5}]}, "504": {"top_buys": [{"ticker": "IWM", "z_score": 8.0}]}}}}})
             elif name == "DEEPM_23":
-                put("latest_signals_%s_031500_abc%04d.json" % (dn, k), {"generated_at": ds + "T03:15:00", "option_A": {"pick": "TLT", "weights": {"TLT": 1.0}}, "option_B": {"pick": pick, "conviction": 0.5, "weights": {pick: 1.0}}})
+                wrong = "XLP" if pick != "XLP" else "XLU"
+                put("latest_signals_%s_031500_abc%04d.json" % (dn, k), {"generated_at": ds + "T03:15:00", "option_A": {"pick": "TLT", "weights": {"TLT": 1.0}},
+                    "option_B": {"pick": wrong, "conviction": 0.5, "weights": {wrong: 0.6, "XLE": 0.1, "XLV": 0.1, "XLF": 0.1, "XLI": 0.1}},
+                    "option_B_window": {"pick": pick, "winning_window": 252, "conviction": 0.5, "weights": {pick: 0.6, "XLE": 0.1, "XLV": 0.1, "XLF": 0.1, "XLI": 0.1}}})
             elif name == "ANP_108":
                 others = [t for t in ("XLU", "XLP", "XLF", "XLV") if t != pick][:3]
                 ls = {pick: {"composite_score": 0.5, "mu_pred": 0.01, "sigma_pred": 0.1, "rank": 2 if fi_first else 1}, "TLT": {"composite_score": 0.6, "mu_pred": 0.012, "sigma_pred": 0.05, "rank": 1 if fi_first else 9}}
@@ -96,7 +99,7 @@ def mock_commit_history(picks_e, idx, root, actual="latest_signals.json"):
             cid = "c%03d%036d" % (j, k)
             commits.append(types.SimpleNamespace(commit_id=cid, created_at=pd.Timestamp(idx[k]) + pd.Timedelta(hours=hh, minutes=mm)))
             p = os.path.join(root, "rev_%d_%d.json" % (k, j))
-            json.dump({"option_A": {"pick": "TLT"}, "option_B": {"pick": pk, "signal_date": str(idx[k].date())}}, open(p, "w")); contents[cid] = p
+            json.dump({"option_A": {"pick": "TLT"}, "option_B": {"pick": "XLE", "signal_date": str(idx[k].date())}, "option_B_window": {"pick": pk, "signal_date": str(idx[k].date()), "winning_window": 252}}, open(p, "w")); contents[cid] = p
     head = contents[commits[-1].commit_id]
     commits = commits[::-1]                                                               # the API returns newest first
     fake_api = mock.MagicMock(); fake_api.return_value.list_repo_commits.return_value = commits
@@ -138,7 +141,7 @@ def main(seeds=8, n=260):
         print("extraction, %-13s true rule '%s': picks match on  %s" % (name, TRUE_RULE[name], " | ".join(line)))
     for actual in ("latest_signals.json", "results/deepm_signals.json"):
         hist, hd = mock_commit_history(picks[1], rets.index, "/tmp/mock_hist", actual)
-        sH, dH = PK.picks_from_dir("DEEPM_23", hist)
+        sH, dH = PK.picks_from_dir("DEEPM_23", hist, config.SELECT["DEEPM_23"][1])
         mH = float((PK.to_trading_days(sH, rets.index, lag_days=0).iloc[1:] == picks[1].iloc[1:]).mean())
         print("DEEPM history (%s %s): %d commits listed (3 a day), %d days fetched, %d dated picks, %.1f%% match%s" % ("configured name correct," if actual == "latest_signals.json" else "configured name WRONG, discovered:", hd.get("discovered_file", actual), hd["commits_listed"], hd["commits_with_file"], dH["dates_with_pick"], 100 * mH, ""))
         ok &= mH > 0.999
@@ -151,14 +154,14 @@ def main(seeds=8, n=260):
         net_t = C.run(C.onehot(Pt, list(r0.columns)), r0)[0]
         mon = C.metrics(net_t.loc[Pt.first_valid_index():]).get("monthly", {})
         config.TABLE[name] = {m: v * 100 for m, v in mon.items()}
-    byf = {n: {rn: s for rn, (s, d) in PK.picks_all_rules(n, os.path.join(root, n)).items() if len(s)} for n in names}
+    byf = {nn: {rn: s for rn, (s, d) in PK.picks_all_rules(nn, os.path.join(root, nn)).items() if len(s)} for nn in names}
     res = T.analyse(byf, prices0); config.TABLE = saved
-    accept = {"GRANGER_321": {"combined_252_top", "combined_252_top_equity"}, "DEEPM_23": {"option_B"}, "ANP_108": {"combined_rank1_equity"}, "AMORTVAR_197": {"w4536_top_equity", "w4536_scores_equity"}}
+    accept = {"GRANGER_321": {"combined_252_top", "combined_252_top_equity"}, "DEEPM_23": {"option_B_window", "option_B_window_weights_argmax"}, "ANP_108": {"combined_rank1_equity"}, "AMORTVAR_197": {"w4536_top_equity", "w4536_scores_equity"}}
     good = True
-    for n in names:
-        lc = res["lag_check"][n]
-        good &= lc["chosen_lag"] == TRUE_LAG[n] and lc["chosen_rule"] in accept[n]
-        print("table-matching %-13s true lag %d -> chosen lag %d | chosen reading: %s | gaps (pts/month): %s" % (n, TRUE_LAG[n], lc["chosen_lag"], lc["chosen_rule"], {k: (None if g is None else round(g, 2)) for k, g in lc["candidate_gaps"].items() if g is not None and g < 50}))
+    for nm in names:
+        lc = res["lag_check"][nm]
+        good &= lc["chosen_lag"] == TRUE_LAG[nm] and lc["chosen_rule"] in accept[nm]
+        print("table-matching %-13s true lag %d -> chosen lag %d | chosen reading: %s | gaps (pts/month): %s" % (nm, TRUE_LAG[nm], lc["chosen_lag"], lc["chosen_rule"], {k: (None if g is None else round(g, 2)) for k, g in lc["candidate_gaps"].items() if g is not None and g < 50}))
     ok &= good
     print("   => reading + lag detection %s\n" % ("OK" if good else "BROKEN"))
     # 2) combinations
