@@ -33,7 +33,7 @@ def make_market(n, skill, shared, crash, seed, phi=0.9, a_sd=0.0022):
 
 
 TRUE_LAG = {"GRANGER_321": 1, "DEEPM_23": 0, "ANP_108": 1, "AMORTVAR_197": 0}     # the file-date lag each mock engine really has
-TRUE_RULE = {"GRANGER_321": "combined_252_top", "DEEPM_23": "option_B", "ANP_108": "combined_rank1_equity", "AMORTVAR_197": "best_window_top_equity"}
+TRUE_RULE = {"GRANGER_321": "combined_252_top", "DEEPM_23": "option_B", "ANP_108": "combined_rank1_equity", "AMORTVAR_197": "w4536_top_equity"}
 
 
 def write_mock(picks, root, idx):
@@ -42,7 +42,7 @@ def write_mock(picks, root, idx):
     GRANGER   windows only in the 'breakdown' file; the plain daily file holds an aggregate top_buys that differs (trap)
     DEEPM     history files latest_signals_<date>_<time>_<sha>.json (as rebuilt from commits)
     ANP       anp_<date>_combined.json with latest_scores keyed by ticker (explicit rank) + a latest_ranked trap; equity-sectors and fi-commodities files must be ignored
-    AMORT     amortised_rl_<YYYYMMDD>_<HHMMSS>.json, TWO runs per day (the earlier holds a wrong pick), best_window_data.top_etfs + all_scores_norm"""
+    AMORT     amortised_rl_<YYYYMMDD>_<HHMMSS>.json, TWO runs per day (the earlier holds a wrong pick), all_windows (several windows; only the 4536-day entry is real) + best_window_data trap"""
     shutil.rmtree(root, ignore_errors=True)
     names = ["GRANGER_321", "DEEPM_23", "ANP_108", "AMORTVAR_197"]
     for e, name in enumerate(names):
@@ -70,12 +70,16 @@ def write_mock(picks, root, idx):
                 put("anp_%s_equity-sectors.json" % ds, {"run_date": ds, "latest_scores": {"XLE": {"rank": 1, "composite_score": 0.5}, "XLU": {"rank": 2}, "XLP": {"rank": 3}, "XLF": {"rank": 4}}})
                 put("anp_%s_fi-commodities.json" % ds, {"run_date": ds, "latest_scores": {"TLT": {"rank": 1}, "LQD": {"rank": 2}, "HYG": {"rank": 3}, "VNQ": {"rank": 4}}})
             else:
-                def amort(p_):
-                    top = [{"ticker": "TLT", "avi_score_norm": 0.99, "raw_score": 4.0}, {"ticker": p_, "avi_score_norm": 0.9, "raw_score": 3.0}, {"ticker": "XLU", "avi_score_norm": 0.5, "raw_score": 1.0}] if fi_first else \
-                          [{"ticker": p_, "avi_score_norm": 0.9, "raw_score": 3.0}, {"ticker": "XLU", "avi_score_norm": 0.5, "raw_score": 1.0}, {"ticker": "XLF", "avi_score_norm": 0.1, "raw_score": 0.1}]
-                    sc = {"TLT": 0.99 if fi_first else 0.05, p_: 0.9, "XLU": 0.5, "XLF": 0.3, "XLP": 0.2}
-                    return {"run_date": ds, "universes": {"COMBINED": {"best_window_data": {"window": 252, "top_etfs": top, "all_scores_norm": sc}, "all_windows": [{"window": 63, "top_etfs": [{"ticker": "IWM", "avi_score_norm": 1.0, "raw_score": 9.0}]}]},
-                                                          "EQUITY_SECTORS": {"best_window_data": {"top_etfs": [{"ticker": "XLE", "avi_score_norm": 1.0, "raw_score": 9.0}]}}}}
+                def amort(p_):      # several windows; ONLY the 4536-day entry holds the real pick (best_window_data and the other windows are traps)
+                    real_top = [{"ticker": "TLT", "avi_score_norm": 0.99, "raw_score": 4.0}, {"ticker": p_, "avi_score_norm": 0.9, "raw_score": 3.0}, {"ticker": "XLU", "avi_score_norm": 0.5, "raw_score": 1.0}] if fi_first else \
+                               [{"ticker": p_, "avi_score_norm": 0.9, "raw_score": 3.0}, {"ticker": "XLU", "avi_score_norm": 0.5, "raw_score": 1.0}, {"ticker": "XLF", "avi_score_norm": 0.1, "raw_score": 0.1}]
+                    real_sc = {"TLT": 0.99 if fi_first else 0.05, p_: 0.9, "XLU": 0.5, "XLF": 0.3, "XLP": 0.2}
+                    bad_top = [{"ticker": "IWM", "avi_score_norm": 1.0, "raw_score": 9.0}, {"ticker": "XLE", "avi_score_norm": 0.9, "raw_score": 8.0}, {"ticker": "XLV", "avi_score_norm": 0.8, "raw_score": 7.0}]
+                    bad_sc = {"IWM": 1.0, "XLE": 0.9, "XLV": 0.8, "XLY": 0.7, "XLI": 0.6}
+                    wn = lambda w, top, sc: {"window": w, "top_etfs": top, "all_scores_norm": sc}
+                    return {"run_date": ds, "windows": [63, 252, 4536], "universes": {
+                        "COMBINED": {"best_window_data": {"window": 252, "top_etfs": bad_top, "all_scores_norm": bad_sc}, "all_windows": [wn(63, bad_top, bad_sc), wn(252, bad_top, bad_sc), wn(4536, real_top, real_sc)]},
+                        "EQUITY_SECTORS": {"best_window_data": {"window": 4536, "top_etfs": bad_top, "all_scores_norm": bad_sc}, "all_windows": [wn(4536, bad_top, bad_sc)]}}}
                 put("amortised_rl_%s_020000.json" % dn, amort("XLP" if pick != "XLP" else "XLU"))      # earlier run of the day: wrong
                 put("amortised_rl_%s_033900.json" % dn, amort(pick))                                   # latest run of the day: the real pick
     return names
@@ -88,10 +92,11 @@ def mock_commit_history(picks_e, idx, root, actual="latest_signals.json"):
     shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
     commits, contents = [], {}
     for k in range(1, len(idx)):
-        cid = "c%039d" % k
-        commits.append(types.SimpleNamespace(commit_id=cid, created_at=pd.Timestamp(idx[k]) + pd.Timedelta(hours=3, minutes=39)))
-        p = os.path.join(root, "rev_%d.json" % k)
-        json.dump({"option_A": {"pick": "TLT"}, "option_B": {"pick": picks_e.iloc[k], "signal_date": str(idx[k].date())}}, open(p, "w")); contents[cid] = p
+        for j, (hh, mm, pk) in enumerate(((1, 0, "XLP" if picks_e.iloc[k] != "XLP" else "XLU"), (2, 30, "XLE" if picks_e.iloc[k] != "XLE" else "XLU"), (3, 39, picks_e.iloc[k]))):   # 3 commits a day; only the LAST holds the real pick
+            cid = "c%03d%036d" % (j, k)
+            commits.append(types.SimpleNamespace(commit_id=cid, created_at=pd.Timestamp(idx[k]) + pd.Timedelta(hours=hh, minutes=mm)))
+            p = os.path.join(root, "rev_%d_%d.json" % (k, j))
+            json.dump({"option_A": {"pick": "TLT"}, "option_B": {"pick": pk, "signal_date": str(idx[k].date())}}, open(p, "w")); contents[cid] = p
     head = contents[commits[-1].commit_id]
     commits = commits[::-1]                                                               # the API returns newest first
     fake_api = mock.MagicMock(); fake_api.return_value.list_repo_commits.return_value = commits
@@ -105,7 +110,7 @@ def mock_commit_history(picks_e, idx, root, actual="latest_signals.json"):
     cwd = os.getcwd(); os.chdir(root)
     try:
         with mock.patch("huggingface_hub.HfApi", fake_api), mock.patch("huggingface_hub.hf_hub_download", fake_dl):
-            out, diag = PK.download_file_history("DEEPM_X", "mock/deepm", None, "latest_signals.json" if actual == "latest_signals.json" else "wrong_name.json")
+            out, diag = PK.download_file_history("DEEPM_X", "mock/deepm", None, "models/latest_signals.json" if actual == "latest_signals.json" else "wrong_name.json")
         out = os.path.join(root, out)
     finally:
         os.chdir(cwd)
@@ -135,7 +140,7 @@ def main(seeds=8, n=260):
         hist, hd = mock_commit_history(picks[1], rets.index, "/tmp/mock_hist", actual)
         sH, dH = PK.picks_from_dir("DEEPM_23", hist)
         mH = float((PK.to_trading_days(sH, rets.index, lag_days=0).iloc[1:] == picks[1].iloc[1:]).mean())
-        print("DEEPM history (%s %s): %d commits listed, %d had the file, %d dated picks, %.1f%% match%s" % ("configured name correct," if actual == "latest_signals.json" else "configured name WRONG, discovered:", hd.get("discovered_file", actual), hd["commits_listed"], hd["commits_with_file"], dH["dates_with_pick"], 100 * mH, ""))
+        print("DEEPM history (%s %s): %d commits listed (3 a day), %d days fetched, %d dated picks, %.1f%% match%s" % ("configured name correct," if actual == "latest_signals.json" else "configured name WRONG, discovered:", hd.get("discovered_file", actual), hd["commits_listed"], hd["commits_with_file"], dH["dates_with_pick"], 100 * mH, ""))
         ok &= mH > 0.999
     print("   => extraction, strict windows, run-of-day and DEEPM history %s" % ("OK" if ok else "BROKEN"))
     # automatic reading + lag detection: build the user's "table" from each engine's TRUE monthly returns, then see which (rule, lag) the combiner picks
@@ -148,7 +153,7 @@ def main(seeds=8, n=260):
         config.TABLE[name] = {m: v * 100 for m, v in mon.items()}
     byf = {n: {rn: s for rn, (s, d) in PK.picks_all_rules(n, os.path.join(root, n)).items() if len(s)} for n in names}
     res = T.analyse(byf, prices0); config.TABLE = saved
-    accept = {"GRANGER_321": {"combined_252_top", "combined_252_top_equity"}, "DEEPM_23": {"option_B"}, "ANP_108": {"combined_rank1_equity"}, "AMORTVAR_197": {"best_window_top_equity", "best_window_scores_equity"}}
+    accept = {"GRANGER_321": {"combined_252_top", "combined_252_top_equity"}, "DEEPM_23": {"option_B"}, "ANP_108": {"combined_rank1_equity"}, "AMORTVAR_197": {"w4536_top_equity", "w4536_scores_equity"}}
     good = True
     for n in names:
         lc = res["lag_check"][n]

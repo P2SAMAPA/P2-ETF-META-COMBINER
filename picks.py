@@ -17,30 +17,32 @@ TICKER_RE = re.compile(r"^[A-Z]{2,5}$")
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
 
-def _walk(node, path, rows):
-    """rows: (path, key, pick, score, rank) for every pick-like field; rank is the 'rank'/'position' of the same dict if it has one."""
+def _walk(node, path, rows, win=None):
+    """rows: (path, key, pick, score, rank, win) for every pick-like field; rank is the 'rank'/'position' of the same dict if it has one; win is the numeric 'window' of the nearest enclosing dict (e.g. an entry of all_windows)."""
     if isinstance(node, dict):
+        if isinstance(node.get("window"), (int, float)) and not isinstance(node.get("window"), bool):
+            win = node["window"]
         sc = {k: v for k, v in node.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
         rank = next((sc[k] for k in ("rank", "position", "rank_pos") if k in sc), None)
         for k, v in node.items():
             if str(k).lower() in PICK_KEYS and isinstance(v, str) and TICKER_RE.match(v):
                 score = next((sc[s] for s in SCORE_KEYS if s in sc), None)
-                rows.append((path, str(k), v, score, rank))
+                rows.append((path, str(k), v, score, rank, win))
         keys = list(node.keys())
         if len(keys) >= 4 and all(isinstance(k, str) and TICKER_RE.match(k) for k in keys) and all(isinstance(v, (int, float, dict)) and not isinstance(v, bool) for v in node.values()):
             for k, v in node.items():                                    # a dict keyed by ticker: one row per ticker with its score (and rank if it has one)
                 if isinstance(v, dict):
                     vs = {kk: vv for kk, vv in v.items() if isinstance(vv, (int, float)) and not isinstance(vv, bool)}
-                    rows.append((path, "keyed_by_ticker", k, next((vs[s] for s in SCORE_KEYS if s in vs), None), next((vs[r] for r in ("rank", "position") if r in vs), None)))
+                    rows.append((path, "keyed_by_ticker", k, next((vs[s] for s in SCORE_KEYS if s in vs), None), next((vs[r] for r in ("rank", "position") if r in vs), None), win))
                 else:
-                    rows.append((path, "keyed_by_ticker", k, float(v), None))
+                    rows.append((path, "keyed_by_ticker", k, float(v), None, win))
         if str(path.split(".")[-1]).lower() in WEIGHT_KEYS and node and all(isinstance(v, (int, float)) for v in node.values()):
-            top = max(node, key=lambda t: node[t]); rows.append((path, "weights_argmax", top, node[top], None))
+            top = max(node, key=lambda t: node[t]); rows.append((path, "weights_argmax", top, node[top], None, win))
         for k, v in node.items():
-            _walk(v, path + "." + str(k) if path else str(k), rows)
+            _walk(v, path + "." + str(k) if path else str(k), rows, win)
     elif isinstance(node, list):
         for i, v in enumerate(node[:80]):
-            _walk(v, "%s[%d]" % (path, i), rows)
+            _walk(v, "%s[%d]" % (path, i), rows, win)
 
 
 def _best(rows):
@@ -58,6 +60,8 @@ def choose_pick(rows, rule, fname=""):
         cand = [r for r in cand if re.search(rule["path"], r[0])]
     if "window" in rule:
         cand = [r for r in cand if re.search(rule["window"], fname) or re.search(rule["window"], r[0])]
+    if "window_value" in rule:                                          # an entry of a list of windows, identified by its own 'window' value (e.g. 4536 days)
+        cand = [r for r in cand if len(r) > 5 and r[5] is not None and float(r[5]) == float(rule["window_value"])]
     if rule.get("equity_only"):
         eq = set(config.UNIVERSES["EQUITY_SECTORS"])
         cand = [r for r in cand if r[2] in eq]
@@ -187,20 +191,28 @@ def find_signal_file(repo, token=None):
     return (cands[0] if cands else None), cands, names
 
 
-def download_file_history(engine, repo, token=None, filename=None, max_commits=800):
+def download_file_history(engine, repo, token=None, filename=None, max_days=1200):
     """For repos that overwrite one 'latest' file daily: fetch that file as it was at every commit, written as <stem>_<commit date UTC>_<sha>.json so each is a dated daily file.
     If `filename` is not found at any commit, the file that holds the daily pick is discovered first. Returns (directory, diagnostics)."""
     from huggingface_hub import HfApi, hf_hub_download
     api = HfApi()
-    diag = {"configured_file": filename, "commits_listed": 0, "commits_with_file": 0, "first_error": None, "candidates": []}
-    commits = list(api.list_repo_commits(repo, repo_type="dataset", token=token or None))
+    diag = {"configured_file": filename, "commits_listed": 0, "days_sampled": 0, "commits_with_file": 0, "first_error": None, "candidates": []}
+    commits = list(api.list_repo_commits(repo, repo_type="dataset", token=token or None))          # newest first
     diag["commits_listed"] = len(commits)
+    # a repo can make many commits a day (one run pushes many files): only the LAST commit of each UTC day is needed, which covers the whole history with ~1 download per day
+    seen, daily = set(), []
+    for c in commits:
+        dk = c.created_at.date()
+        if dk not in seen:
+            seen.add(dk); daily.append(c)
+    commits = daily[:max_days]
+    diag["days_sampled"] = len(commits)
     out = os.path.join("snap", engine + "_history"); os.makedirs(out, exist_ok=True)
 
     def fetch(fname):
         n = 0
         stem = os.path.splitext(os.path.basename(fname))[0]
-        for c in commits[:max_commits]:
+        for c in commits:
             try:
                 src = hf_hub_download(repo_id=repo, filename=fname, repo_type="dataset", revision=c.commit_id, token=token or None)
             except Exception as ex:
@@ -229,4 +241,4 @@ def download(engine, repo, token=None):
     return snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=["*.json"], token=token or None, local_dir=os.path.join("snap", engine))
 
 
-CODE_VERSION = "2026-12-08.1"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-08.3"      # a LITERAL in every module: a file from another release is named by trainer.py

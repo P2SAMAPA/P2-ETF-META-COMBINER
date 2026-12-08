@@ -30,17 +30,17 @@ SELECT = {
         {"name": "combined_rank1_equity", "window": r"(?i)combined", "path": r"^latest_scores$", "equity_only": True},
         {"name": "combined_latest_ranked_first", "window": r"(?i)combined", "path": r"^latest_ranked\[\d+\]$"},
     ],
-    "AMORTVAR_197": [
-        {"name": "best_window_top_etfs", "path": r"^universes\.COMBINED\.best_window_data\.top_etfs\[\d+\]$"},
-        {"name": "best_window_top_equity", "path": r"^universes\.COMBINED\.best_window_data\.top_etfs\[\d+\]$", "equity_only": True},
-        {"name": "best_window_scores_equity", "path": r"^universes\.COMBINED\.best_window_data\.all_scores_norm$", "equity_only": True},
+    "AMORTVAR_197": [          # the 4536-day window of the Combined universe (all_windows[i] with window == 4536)
+        {"name": "w4536_top_etfs", "path": r"^universes\.COMBINED\.all_windows\[\d+\]\.top_etfs\[\d+\]$", "window_value": 4536},
+        {"name": "w4536_top_equity", "path": r"^universes\.COMBINED\.all_windows\[\d+\]\.top_etfs\[\d+\]$", "window_value": 4536, "equity_only": True},
+        {"name": "w4536_scores_equity", "path": r"^universes\.COMBINED\.all_windows\[\d+\]\.all_scores_norm$", "window_value": 4536, "equity_only": True},
     ],
     "DEEPM_23": [
         {"name": "option_B", "path": r"(^|\.)option_B$"},
     ],
 }
 # engines whose repo keeps only the LATEST file (overwritten daily): rebuild the daily history from the repo's commit history
-HISTORY_FILE = {"DEEPM_23": "latest_signals.json"}
+HISTORY_FILE = {"DEEPM_23": "models/latest_signals.json"}
 LAGS_TO_TRY = (0, 1)         # file-date lag: 1 = a file dated D applies from the next trading day; 0 = it applies on day D itself (files written after midnight UTC). Chosen per engine against the user's table.
 EQUITY = ["SPY", "QQQ", "XLK", "XLF", "XLE", "XLV", "XLI", "VUG", "VTV", "SPYG", "QUAL", "IWR", "VO", "VB", "VIG", "VEA", "VGT", "VDE", "XLC", "IBB", "XLY", "XLP", "XLU", "GDX", "XME", "IWF", "XSD", "SOXX", "SMH", "URA", "XBI", "IWM", "IWD", "IWO", "XLB", "XLRE", "CPER", "COPX"]
 UNIVERSES = {"EQUITY_SECTORS": EQUITY[:36], "COMBINED": ["TLT", "VCIT", "LQD", "HYG", "VNQ", "GLD", "SLV"] + EQUITY[:36], "FI_COMMODITIES": ["TLT", "VCIT", "LQD", "HYG", "VNQ", "GLD", "SLV"]}
@@ -65,4 +65,4 @@ TABLE = {
     "AMORTVAR_197": {"2026-06": 10.33, "2026-07": 21.24, "2026-08": 1.83, "2026-09": 9.47, "2026-10": -12.88, "2026-11": -4.58, "2026-12": 0.31},
     "GRANGER_321": {"2026-08": 12.36, "2026-09": 3.57, "2026-10": 4.73, "2026-11": -3.02, "2026-12": 2.64},
 }
-CODE_VERSION = "2026-12-08.1"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-08.3"      # a LITERAL in every module: a file from another release is named by trainer.py
