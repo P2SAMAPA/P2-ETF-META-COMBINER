@@ -83,16 +83,22 @@ def quality_banner(data):
     if not dq:
         return
     if dq.get("usable"):
-        st.success("Data quality: all " + str(dq.get("engines_expected")) + " engines were read, and their rebuilt monthly returns are within 3 points (median) of your table.")
+        if dq.get("source") == "user_returns":
+            st.success("Data source: YOUR OWN daily close-to-close returns for all four engines (engine_returns.csv); they agree with your monthly table. Combinations are formed on those returns.")
+        else:
+            st.success("Data quality: all " + str(dq.get("engines_expected")) + " engines were read, and their rebuilt monthly returns are within 3 points (median) of your table.")
         return
     msgs = []
     if dq.get("engines_missing"):
         msgs.append("no picks could be read for: " + ", ".join(ENGINE_LABEL.get(e, e) for e in dq["engines_missing"]))
-    gaps = dq.get("median_abs_gap_vs_table_pts", {})
-    bad = {e: g for e, g in gaps.items() if g is not None and g > 3.0}
+    bad = dq.get("engines_not_reproduced_by_picks") or []
     if bad:
-        msgs.append("rebuilt monthly returns differ from your table by a median of " + ", ".join(ENGINE_LABEL.get(e, e) + " " + "%.1f" % g + " pts" for e, g in bad.items()))
-    st.error("These results are NOT a faithful combination of the four engines: " + "; ".join(msgs) + ". See the Engines tab for what was read from each repo. Do not rely on the numbers until this is resolved.")
+        msgs.append("the picks in the repos do not reproduce your table for: " + ", ".join(ENGINE_LABEL.get(e, e) for e in bad))
+    gaps = dq.get("median_abs_gap_vs_table_pts", {})
+    worse = {e: g for e, g in gaps.items() if g is not None and g > 3.0}
+    if worse:
+        msgs.append("rebuilt monthly returns differ from your table by a median of " + ", ".join(ENGINE_LABEL.get(e, e) + " " + "%.1f" % g + " pts" for e, g in worse.items()))
+    st.error("These results are NOT a faithful combination of the four engines: " + "; ".join(msgs) + ". Put your own daily close-to-close returns for each engine in engine_returns.csv (date, then one column per engine, % per day) and re-run; they are then used as the source of truth.")
 
 
 def render_tomorrow(data):
@@ -128,6 +134,16 @@ def render_tomorrow(data):
 
 def render_performance(data):
     quality_banner(data)
+    dq = data.get("data_quality") or {}
+    if dq and not dq.get("usable"):
+        st.warning("The performance numbers below are withheld: they are NOT the performance of your engines, because the rebuilt streams do not reproduce your own results. Open the box only to inspect them.")
+        with st.expander("Show the numbers anyway (unreliable)"):
+            _perf_body(data)
+    else:
+        _perf_body(data)
+
+
+def _perf_body(data):
     periods = [p for p in ("all_four_active", "full", "last_60_days") if p in data["strategies"]]
     p = st.selectbox("Period", periods, format_func=lambda k: PERIOD_LABEL.get(k, k) + "  (" + " to ".join(data["periods"][k]) + ")")
     rows = []
@@ -175,7 +191,7 @@ def render_engines(data):
         lrows = []
         for e, d in lc.items():
             g = d.get("mean_abs_gap_pts_by_lag", {})
-            lrows.append({"Engine": ENGINE_LABEL.get(e, e), "Reading used": d.get("chosen_rule"), "File date applies": "on day D itself" if d.get("chosen_lag") == 0 else "from D+1", "Gap to your table (pts/month)": g.get(str(d.get("chosen_lag")))})
+            lrows.append({"Engine": ENGINE_LABEL.get(e, e), "Reading used": d.get("chosen_rule"), "Confirmed by you": "yes" if d.get("confirmed_by_user") else "no", "Fits your table": "yes" if d.get("fit_ok") else "NO", "File date applies": "on day D itself" if d.get("chosen_lag") == 0 else "from D+1", "Gap to your table (pts/month)": d.get("chosen_gap") if d.get("chosen_gap") is not None else g.get(str(d.get("chosen_lag")))})
         st.markdown("###### How each engine's pick was read: the reading and timing that best reproduce your own monthly table")
         st.dataframe(pd.DataFrame(lrows).style.format({"Gap to your table (pts/month)": "{:.2f}"}, na_rep="n/a"), use_container_width=True, hide_index=True)
         with st.expander("All candidate readings and their gap to your table (pts/month)"):

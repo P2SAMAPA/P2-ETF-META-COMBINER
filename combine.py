@@ -152,4 +152,46 @@ def metrics(net: pd.Series) -> dict:
             "monthly": {str(k): float(v) for k, v in mon.items()}}
 
 
-CODE_VERSION = "2026-12-08.4"      # a LITERAL in every module: a file from another release is named by trainer.py
+def ew_equal(active: pd.DataFrame) -> pd.DataFrame:
+    return _norm_rows(active.astype(float))
+
+
+def ew_invvol(active: pd.DataFrame, eng_net: pd.DataFrame) -> pd.DataFrame:
+    vol = eng_net.rolling(config.VOL_WINDOW, min_periods=20).std().shift(1)
+    inv = (1.0 / vol.replace(0, np.nan)).where(active > 0)
+    ew = _norm_rows(inv.fillna(0.0))
+    return ew.where(ew.sum(axis=1) > 0, _norm_rows(active.astype(float)))
+
+
+def ew_perftilt(active: pd.DataFrame, eng_net: pd.DataFrame) -> pd.DataFrame:
+    mu = eng_net.rolling(config.PERF_WINDOW, min_periods=10).mean().shift(1)
+    sd = eng_net.rolling(config.PERF_WINDOW, min_periods=10).std().shift(1)
+    sh = (mu / sd.replace(0, np.nan)).clip(lower=0).where(active > 0)
+    ew = _norm_rows(sh.fillna(0.0))
+    return ew.where(ew.sum(axis=1) > 0, _norm_rows(active.astype(float)))
+
+
+def stream_overlay(base: pd.Series):
+    """The overlay on a RETURN stream: volatility target on the stream's own past returns and a drawdown brake on its own overlaid equity (both use data through T-1).
+    Changing the exposure costs COST_BPS/2 per unit of exposure changed. Returns (overlaid returns, scale)."""
+    out = pd.Series(0.0, index=base.index); scale = pd.Series(1.0, index=base.index)
+    equity, peak, braked, prev_s = 1.0, 1.0, False, 1.0
+    for i, t in enumerate(base.index):
+        past = base.iloc[max(0, i - config.VOL_EST_WINDOW):i].dropna()
+        s = 1.0
+        if len(past) >= 10 and past.std() > 0:
+            s = min(1.0, config.TARGET_VOL / (past.std() * np.sqrt(ANN)))
+        dd = equity / peak - 1.0
+        if dd < -config.DD_BRAKE:
+            braked = True
+        elif dd > -config.DD_RESET:
+            braked = False
+        if braked:
+            s *= config.DD_SCALE
+        r = s * (0.0 if pd.isna(base.iloc[i]) else float(base.iloc[i])) - abs(s - prev_s) * config.COST_BPS / 2e4
+        out.iloc[i], scale.iloc[i] = r, s
+        equity *= 1.0 + r; peak = max(peak, equity); prev_s = s
+    return out, scale
+
+
+CODE_VERSION = "2026-12-09.1"      # a LITERAL in every module: a file from another release is named by trainer.py

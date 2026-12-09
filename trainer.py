@@ -14,8 +14,8 @@ import picks as PK
 warnings.filterwarnings("ignore")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("meta")
-CODE_VERSION = "2026-12-08.4"
-REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS", "SELECT", "HISTORY_FILE", "LAGS_TO_TRY"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics"), "picks": ("picks_from_dir", "picks_all_rules", "to_trading_days", "download", "download_file_history", "find_signal_file", "schema_lines", "file_date")}
+CODE_VERSION = "2026-12-09.1"
+REQUIRED = {"config": ("RESULTS_REPO", "TABLE", "REPOS", "SELECT", "HISTORY_FILE", "LAGS_TO_TRY", "CONFIRMED_RULE", "FIT_OK_GAP", "USER_RETURNS_FILE"), "combine": ("strat_equal", "strat_invvol", "strat_consensus", "strat_perftilt", "overlay", "metrics", "ew_equal", "ew_invvol", "ew_perftilt", "stream_overlay"), "picks": ("picks_from_dir", "picks_all_rules", "to_trading_days", "download", "download_file_history", "find_signal_file", "schema_lines", "file_date")}
 
 
 def check_versions():
@@ -51,7 +51,25 @@ def _clean(d):
     return d
 
 
-def analyse(by_file: dict, prices: pd.DataFrame) -> dict:
+def load_user_returns(path):
+    """The user's own daily close-to-close returns per engine: CSV with a date column and one column per engine (name contains DEEPM / ANP / AMORT / GRANGER); values in % per day (or decimals);
+    blank = the engine was not live that day. Returns a DataFrame of decimal returns indexed by date, columns = engine keys."""
+    df = pd.read_csv(path)
+    df.index = pd.to_datetime(df.iloc[:, 0]).dt.normalize(); df = df.iloc[:, 1:]
+    tags = {"DEEPM_23": "DEEPM", "ANP_108": "ANP", "AMORTVAR_197": "AMORT", "GRANGER_321": "GRANG"}
+    cmap = {}
+    for col in df.columns:
+        c = str(col).upper().replace("-", "").replace("_", "").replace(" ", "")
+        for key, tag in tags.items():
+            if tag in c and key not in cmap.values():
+                cmap[col] = key
+    out = df.rename(columns=cmap)[[k for k in tags if k in cmap.values()]].apply(pd.to_numeric, errors="coerce")
+    if len(out) and np.nanmax(np.abs(out.values)) > 0.5:
+        out = out / 100.0
+    return out[~out.index.duplicated(keep="last")].sort_index()
+
+
+def analyse(by_file: dict, prices: pd.DataFrame, user_streams=None) -> dict:
     """by_file: engine -> Series (file date -> ticker). prices: daily closes. Returns the results dict."""
     rets = prices.pct_change().iloc[1:]
     cols = [c for c in prices.columns]
@@ -81,12 +99,19 @@ def analyse(by_file: dict, prices: pd.DataFrame) -> dict:
                     gap = float(np.mean(d_)) if d_ else None
                 cand[(rname, lg)] = gap
         valid = {k: v for k, v in cand.items() if v is not None}
-        if valid:
-            best = min(valid, key=valid.get)
-        else:
-            best = (next(iter(rules)), config.LAG_DAYS)
+        conf = config.CONFIRMED_RULE.get(e)
+        if conf in rules:                                    # a reading the USER confirmed wins; the table only decides the file-date lag
+            lags_ok = {k: v for k, v in valid.items() if k[0] == conf}
+            best = min(lags_ok, key=lags_ok.get) if lags_ok else (conf, config.LAG_DAYS)
+        elif valid and min(valid.values()) <= config.FIT_OK_GAP:
+            best = min(valid, key=valid.get)                 # no confirmed reading: use the best table fit, but only if it actually fits
+        else:                                                # nothing fits: do NOT pretend; use the first candidate and flag the engine
+            first = next(iter(rules))
+            lg_ok = {k: v for k, v in valid.items() if k[0] == first}
+            best = min(lg_ok, key=lg_ok.get) if lg_ok else (first, config.LAG_DAYS)
+        fit_gap = cand.get(best)
         lag[e] = best[1]; chosen_series[e] = rules[best[0]]
-        lag_check[e] = {"chosen_rule": best[0], "chosen_lag": best[1], "mean_abs_gap_pts_by_lag": {str(lg): cand.get((best[0], lg)) for lg in config.LAGS_TO_TRY},
+        lag_check[e] = {"chosen_rule": best[0], "chosen_lag": best[1], "confirmed_by_user": bool(conf in rules and best[0] == conf), "fit_ok": bool(fit_gap is not None and fit_gap <= config.FIT_OK_GAP), "chosen_gap": fit_gap, "mean_abs_gap_pts_by_lag": {str(lg): cand.get((best[0], lg)) for lg in config.LAGS_TO_TRY},
                         "candidate_gaps": {"%s | lag %d" % (k[0], k[1]): v for k, v in cand.items()}}
     by_file = chosen_series
     P = pd.DataFrame({e: PK.to_trading_days(s, ext, lag_days=lag[e]) for e, s in by_file.items()})
@@ -101,15 +126,39 @@ def analyse(by_file: dict, prices: pd.DataFrame) -> dict:
     net = {k: C.run(W, rets_x)[0] for k, W in S.items()}
     for e in P.columns:
         net[e] = eng_net[e]
+    source = "reconstructed_from_picks"
+    if user_streams is not None:
+        # the engines' OWN daily close-to-close returns (net of their costs) are the source of truth: combinations are formed on those streams;
+        # the pick-based reconstruction above is kept only for the reconstruction check, agreement, CONSENSUS and tomorrow's ETF weights
+        us = user_streams.reindex(ext)
+        for e in P.columns:
+            if e not in us.columns:
+                us[e] = np.nan
+        us = us[list(P.columns)]
+        active_u = us.notna().astype(float)
+        active_u.iloc[-1] = P.iloc[-1].notna().astype(float)
+        us0 = us.fillna(0.0)
+        ew_s = {"EQUAL": C.ew_equal(active_u), "INVVOL": C.ew_invvol(active_u, us0), "PERFTILT": C.ew_perftilt(active_u, us0)}
+        for k, w_ in ew_s.items():
+            S[k] = C.blend(EW, w_)
+            net[k] = (w_ * us0).sum(axis=1).where(active_u.sum(axis=1) > 0)
+        net["EQUAL+OVERLAY"], sc_e = C.stream_overlay(net["EQUAL"])
+        net["INVVOL+OVERLAY"], sc_i = C.stream_overlay(net["INVVOL"])
+        S["EQUAL+OVERLAY"] = S["EQUAL"].mul(sc_e, axis=0); S["INVVOL+OVERLAY"] = S["INVVOL"].mul(sc_i, axis=0)
+        for e in P.columns:
+            net[e] = us[e]
+        eng_net = us
+        source = "user_returns"
     spy = rets_x["SPY"] if "SPY" in rets_x.columns else None
     eqw = rets_x[[c for c in config.UNIVERSES["EQUITY_SECTORS"] if c in rets_x.columns]].mean(axis=1)
     bench = {"SPY": spy, "EQUAL-WEIGHT EQUITY UNIVERSE (no costs)": eqw}
-    first_any = P.notna().any(axis=1).idxmax() if P.notna().any().any() else dates[0]
-    first_all = P.notna().all(axis=1).idxmax() if P.notna().all(axis=1).any() else None
+    A_ = eng_net.notna() if user_streams is not None else P.notna()
+    first_any = A_.loc[dates].any(axis=1).idxmax() if A_.loc[dates].any().any() else dates[0]
+    first_all = A_.loc[dates].all(axis=1).idxmax() if A_.loc[dates].all(axis=1).any() else None
     periods = {"full": (first_any, dates[-1]), "last_60_days": (dates[max(0, len(dates) - 60)], dates[-1])}
     if first_all is not None:
         periods["all_four_active"] = (first_all, dates[-1])
-    res = {"periods": {k: [str(v[0].date()), str(v[1].date())] for k, v in periods.items()}, "strategies": {}, "benchmarks": {}}
+    res = {"data_source": source, "periods": {k: [str(v[0].date()), str(v[1].date())] for k, v in periods.items()}, "strategies": {}, "benchmarks": {}}
     for pname, (a, b) in periods.items():
         res["strategies"][pname] = {k: C.metrics(s.loc[a:b][s.loc[a:b].index.isin(dates)]) for k, s in net.items() if k in list(S) + list(P.columns)}
         res["benchmarks"][pname] = {k: C.metrics(s.loc[a:b]) for k, s in bench.items() if s is not None}
@@ -164,7 +213,16 @@ def run(push: bool = True):
     by_file = {e: v for e, v in by_file.items() if v}
     if not by_file:
         raise RuntimeError("No engine produced any pick; see the log above.")
-    out = analyse(by_file, prices)
+    user_streams = None
+    for cand_path in (os.path.join(os.path.dirname(os.path.abspath(__file__)), config.USER_RETURNS_FILE), config.USER_RETURNS_FILE):
+        if os.path.exists(cand_path):
+            try:
+                user_streams = load_user_returns(cand_path)
+                log.info("Using the user's own daily returns from %s: engines %s, %s .. %s", cand_path, list(user_streams.columns), user_streams.index.min().date(), user_streams.index.max().date())
+            except Exception as ex:
+                log.error("Could not read %s: %s", cand_path, ex)
+            break
+    out = analyse(by_file, prices, user_streams)
     ext_diag = {}
     for e in config.REPOS:
         d0 = diag.get(e, {})
@@ -188,10 +246,23 @@ def run(push: bool = True):
         if d:
             mism.append((e, float(np.median(d))))
     dq["median_abs_gap_vs_table_pts"] = {e: v for e, v in mism}
-    dq["usable"] = bool(len(ok) == len(config.REPOS) and all(v <= 3.0 for _, v in mism))
+    dq["source"] = out.get("data_source")
+    dq["engines_not_reproduced_by_picks"] = [e for e, v in out.get("lag_check", {}).items() if not v.get("fit_ok")]
+    if user_streams is not None:
+        # the user's own streams ARE the engines' results: usable if all four are present and their monthly returns agree with the user's table
+        mg = {}
+        for e in config.TABLE:
+            if e in user_streams.columns:
+                mon = C.metrics(user_streams[e].dropna()).get("monthly", {})
+                gl = [abs(mon[m] * 100 - v) for m, v in config.TABLE[e].items() if m in mon and m != str(user_streams.index.max().to_period("M"))]
+                mg[e] = float(np.median(gl)) if gl else None
+        dq["user_returns_vs_table_median_gap_pts"] = mg
+        dq["usable"] = bool(all(e in user_streams.columns for e in config.REPOS) and all(v is None or v <= 1.5 for v in mg.values()))
+    else:
+        dq["usable"] = bool(len(ok) == len(config.REPOS) and all(v <= 3.0 for _, v in mism))
     out["data_quality"] = dq
     if not dq["usable"]:
-        log.error("DATA QUALITY: results are NOT a faithful combination of the four engines: %s", dq)
+        log.error("DATA QUALITY: results are NOT a faithful combination of the four engines: %s. Provide your own daily returns in %s (date + one column per engine, %% per day) to use them as the source of truth.", dq, config.USER_RETURNS_FILE)
     out.update({"run_date": datetime.now().strftime("%Y-%m-%d"), "algorithm": "META-COMBINER", "extraction": diag, "settings": {k: getattr(config, k) for k in ("COST_BPS", "LAG_DAYS", "VOL_WINDOW", "PERF_WINDOW", "TARGET_VOL", "DD_BRAKE", "DD_RESET", "DD_SCALE")}})
     vp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "validation_results.json")
     if os.path.exists(vp):

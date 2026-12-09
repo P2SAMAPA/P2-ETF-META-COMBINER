@@ -45,6 +45,12 @@ SELECT = {
 # engines whose repo keeps only the LATEST file (overwritten daily): rebuild the daily history from the repo's commit history
 HISTORY_FILE = {"DEEPM_23": "models/latest_signals.json"}
 LAGS_TO_TRY = (0, 1)         # file-date lag: 1 = a file dated D applies from the next trading day; 0 = it applies on day D itself (files written after midnight UTC). Chosen per engine against the user's table.
+# readings CONFIRMED by the user (these win over any table fit; the table then only decides the file-date lag). Where nothing is confirmed, the best table fit is used only if it is good (<= FIT_OK_GAP points a month);
+# otherwise the first candidate is used and the engine is flagged.
+CONFIRMED_RULE = {"DEEPM_23": "option_B", "GRANGER_321": "combined_252_top"}
+FIT_OK_GAP = 3.0
+# the user's OWN daily close-to-close returns per engine (CSV: date, then one column per engine, values in % per day, blank = engine not live). If present they are the source of truth for the engine streams.
+USER_RETURNS_FILE = "engine_returns.csv"
 EQUITY = ["SPY", "QQQ", "XLK", "XLF", "XLE", "XLV", "XLI", "VUG", "VTV", "SPYG", "QUAL", "IWR", "VO", "VB", "VIG", "VEA", "VGT", "VDE", "XLC", "IBB", "XLY", "XLP", "XLU", "GDX", "XME", "IWF", "XSD", "SOXX", "SMH", "URA", "XBI", "IWM", "IWD", "IWO", "XLB", "XLRE", "CPER", "COPX"]
 UNIVERSES = {"EQUITY_SECTORS": EQUITY[:36], "COMBINED": ["TLT", "VCIT", "LQD", "HYG", "VNQ", "GLD", "SLV"] + EQUITY[:36], "FI_COMMODITIES": ["TLT", "VCIT", "LQD", "HYG", "VNQ", "GLD", "SLV"]}
 MIN_UNIVERSE = 6
@@ -68,4 +74,4 @@ TABLE = {
     "AMORTVAR_197": {"2026-06": 10.33, "2026-07": 21.24, "2026-08": 1.83, "2026-09": 9.47, "2026-10": -12.88, "2026-11": -4.58, "2026-12": 0.31},
     "GRANGER_321": {"2026-08": 12.36, "2026-09": 3.57, "2026-10": 4.73, "2026-11": -3.02, "2026-12": 2.64},
 }
-CODE_VERSION = "2026-12-08.4"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-09.1"      # a LITERAL in every module: a file from another release is named by trainer.py

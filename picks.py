@@ -241,4 +241,4 @@ def download(engine, repo, token=None):
     return snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=["*.json"], token=token or None, local_dir=os.path.join("snap", engine))
 
 
-CODE_VERSION = "2026-12-08.4"      # a LITERAL in every module: a file from another release is named by trainer.py
+CODE_VERSION = "2026-12-09.1"      # a LITERAL in every module: a file from another release is named by trainer.py

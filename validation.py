@@ -148,7 +148,7 @@ def main(seeds=8, n=260):
     print("   => extraction, strict windows, run-of-day and DEEPM history %s" % ("OK" if ok else "BROKEN"))
     # automatic reading + lag detection: build the user's "table" from each engine's TRUE monthly returns, then see which (rule, lag) the combiner picks
     prices0 = prices_from(rets); r0 = prices0.pct_change().iloc[1:]
-    saved = dict(config.TABLE); config.TABLE = {}
+    saved = dict(config.TABLE); config.TABLE = {}; saved_conf = dict(config.CONFIRMED_RULE); config.CONFIRMED_RULE = {}
     for e, name in enumerate(names):
         Pt = PK.to_trading_days(picks[e], r0.index, lag_days=0)
         net_t = C.run(C.onehot(Pt, list(r0.columns)), r0)[0]
@@ -156,6 +156,8 @@ def main(seeds=8, n=260):
         config.TABLE[name] = {m: v * 100 for m, v in mon.items()}
     byf = {nn: {rn: s for rn, (s, d) in PK.picks_all_rules(nn, os.path.join(root, nn)).items() if len(s)} for nn in names}
     res = T.analyse(byf, prices0); config.TABLE = saved
+    table_true = {n_: dict(m_) for n_, m_ in res and {nn: dict(config.TABLE.get(nn, {})) for nn in names}.items()}
+    config.CONFIRMED_RULE = saved_conf
     accept = {"GRANGER_321": {"combined_252_top", "combined_252_top_equity"}, "DEEPM_23": {"option_B_window", "option_B_window_weights_argmax"}, "ANP_108": {"combined_rank1_equity"}, "AMORTVAR_197": {"w4536_top_equity", "w4536_scores_equity"}}
     good = True
     for nm in names:
@@ -164,6 +166,38 @@ def main(seeds=8, n=260):
         print("table-matching %-13s true lag %d -> chosen lag %d | chosen reading: %s | gaps (pts/month): %s" % (nm, TRUE_LAG[nm], lc["chosen_lag"], lc["chosen_rule"], {k: (None if g is None else round(g, 2)) for k, g in lc["candidate_gaps"].items() if g is not None and g < 50}))
     ok &= good
     print("   => reading + lag detection %s\n" % ("OK" if good else "BROKEN"))
+    # ---- confirmed readings win; a bad fit is flagged; the user's own daily returns can replace the reconstruction
+    config.TABLE = {}
+    for e, name in enumerate(names):
+        Pt = PK.to_trading_days(picks[e], r0.index, lag_days=0)
+        net_t = C.run(C.onehot(Pt, list(r0.columns)), r0)[0]
+        config.TABLE[name] = {m: v_ * 100 for m, v_ in C.metrics(net_t.loc[Pt.first_valid_index():]).get("monthly", {}).items()}
+    saved_conf = dict(config.CONFIRMED_RULE)
+    config.CONFIRMED_RULE = {"DEEPM_23": "option_B"}                                        # option_B is the WRONG (trap) block in this mock; the confirmed reading must still win
+    r_conf = T.analyse(byf, prices0)
+    won = r_conf["lag_check"]["DEEPM_23"]["chosen_rule"] == "option_B" and r_conf["lag_check"]["DEEPM_23"]["confirmed_by_user"]
+    print("confirmed reading wins over a better table fit: DEEPM chose '%s' although '%s' fits better -> %s" % (r_conf["lag_check"]["DEEPM_23"]["chosen_rule"], "option_B_window", "OK" if won else "BROKEN"))
+    config.CONFIRMED_RULE = {}
+    junk = dict(config.TABLE); config.TABLE = {n_: {m: 55.0 for m in mm} for n_, mm in junk.items()}      # a table nothing can fit
+    r_bad = T.analyse(byf, prices0)
+    flagged = all(not v_["fit_ok"] for v_ in r_bad["lag_check"].values()) and r_bad["lag_check"]["ANP_108"]["chosen_rule"] == config.SELECT["ANP_108"][0]["name"]
+    print("a table nothing fits: every engine flagged fit_ok=False and the FIRST candidate used (not a lucky 'best') -> %s" % ("OK" if flagged else "BROKEN"))
+    config.TABLE = junk
+    saved_cost = config.COST_BPS; config.COST_BPS = 0.0                                      # compare the two sources without cost differences
+    us = pd.DataFrame({name: C.run(C.onehot(PK.to_trading_days(picks[e], r0.index, lag_days=0), list(r0.columns)), r0)[0].where(PK.to_trading_days(picks[e], r0.index, lag_days=0).notna()) for e, name in enumerate(names)})
+    us.iloc[0] = np.nan                                                                    # the mock files hold no pick for day 0: align the two sources
+    csvp = "/tmp/engine_returns.csv"
+    (us * 100).rename(columns={"GRANGER_321": "Dynamic-Granger-Lasso", "DEEPM_23": "DEEPM ENGINE", "ANP_108": "ANP-META", "AMORTVAR_197": "AMORT-VAR"}).rename_axis("date").to_csv(csvp)
+    us_loaded = T.load_user_returns(csvp)
+    colmap_ok = set(us_loaded.columns) == set(names) and float((us_loaded.fillna(0) - us.reindex(us_loaded.index).fillna(0)).abs().max().max()) < 1e-9
+    r_pick = T.analyse(byf, prices0)
+    r_user = T.analyse(byf, prices0, us_loaded)
+    diffs = {k: abs(r_pick["strategies"]["full"][k]["total_return"] - r_user["strategies"]["full"][k]["total_return"]) for k in ("EQUAL", "INVVOL", "PERFTILT", "EQUAL+OVERLAY", "INVVOL+OVERLAY", "DEEPM_23", "ANP_108")}
+    src_ok = r_user["data_source"] == "user_returns" and max(diffs.values()) < 1e-6
+    print("CSV with friendly names and percent values loads correctly: %s | user-returns mode equals the pick-based result when both agree (cost 0), max |difference| in total return %.2e -> %s" % ("OK" if colmap_ok else "BROKEN", max(diffs.values()), "OK" if src_ok else "BROKEN"))
+    config.COST_BPS = saved_cost; config.TABLE = saved; config.CONFIRMED_RULE = saved_conf
+    ok &= won and flagged and colmap_ok and src_ok
+    print("   => confirmed priority, fit flag and user-returns mode %s\n" % ("OK" if (won and flagged and colmap_ok and src_ok) else "BROKEN"))
     # 2) combinations
     config.TABLE = {}
     rows = []
